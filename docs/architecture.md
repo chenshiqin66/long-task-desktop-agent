@@ -65,7 +65,7 @@ flowchart LR
 - **渲染进程没有 Node。** 窗口开着 `contextIsolation`、关着 `nodeIntegration`，页面内导航和新窗口一律拒绝。页面只经 preload 暴露的 `window.agent` 说话。工作台浏览器里的网页是另外的独立视图：单独的会话分区，没有 preload，所以它们碰不到 `window.agent`，也碰不到工作区。网址由用户输入，但只有 http、https 会加载，输入框的文本在主进程里规范化，界面传来的标签 id 只在主进程的标签表里查找。preload 必须是 CommonJS：tsc 先输出 `preload.js`，构建脚本再拷成 `preload.cjs`。
 - **core 不依赖 Electron。** 许可和提问都是接口（`PermissionGate`、`AskGate`）。Electron 里接的是等界面回答的 `DeferredPermissionGate`、`DeferredAskGate`，测试里可以接 `AutoAllowGate`。
 - **一个 runtime 对象同时只跑一轮。** 正在跑时再向同一条会话发送，得到 `busy`。续跑轮例外：第一条发送先暂存，排在回执后面，第二条才是 `busy`。不同会话各用各的对象，同时最多 5 个。
-- **磁盘上的对话只追加，已有的行不改。** 短桩和整条丢弃只作用在这一次请求的副本上。悬空的工具调用有两道补齐：一轮开始、续跑和停止时，往 `messages.jsonl` 追加合成的 tool 消息；组请求时，再在副本上补一次。
+- **磁盘上的对话只追加，已有的行不改。** 对副本的缩短和整条丢弃只作用在这一次请求上。悬空的工具调用有两道补齐：一轮开始、续跑和停止时，往 `messages.jsonl` 追加合成的 tool 消息；组请求时，再在副本上补一次。
 - **一轮内不换模型配置。** 一轮开始时定下 Base URL、模型和密钥，这一轮里后面的每次模型调用都用这一份。
 - **MCP 连接池是进程内一份。** 五个 runtime 共用。工具定义在每轮开始时拍进这一轮；子代理和解释侧栏不拿这些工具。见 [MCP](mcp.md)。
 
