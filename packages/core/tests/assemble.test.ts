@@ -288,9 +288,13 @@ describe("assembleContext", () => {
       currentUser: userMessage("u1", "t1", "continue"),
       contextCharLimit: 100_000,
     });
-    expect(assembled.messages.find((m) => m.tool_call_id === "call_read")?.content).toBe(
-      "此前 keyword_search 的结果已省略（src，600 字）。原文仍在磁盘上，需要时再搜索。",
-    );
+    const stubbedSearch = assembled.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "";
+    expect(stubbedSearch).toContain("此前 keyword_search 的结果已省略（src，600 字）");
+    expect(stubbedSearch).toContain("查询：budget");
+    expect(stubbedSearch).toContain("派 explore");
+    expect(stubbedSearch).not.toContain("需要时再搜索");
+    expect(stubbedSearch).not.toContain("需要时再读");
+    expect(stubbedSearch.length).toBeLessThanOrEqual(600);
   });
 
   it("keeps an earlier read_skill in the same turn while it fits the turn budget", () => {
@@ -385,15 +389,21 @@ describe("assembleContext", () => {
       currentUser: userMessage("u2", "t1", "next"),
       contextCharLimit: 100_000,
     });
-    expect(assembled.messages.find((m) => m.tool_call_id === "call_sh")?.content).toBe(
-      "此前 powershell 的结果已省略（Get-ChildItem，900 字）。不要为了看旧输出而重跑。",
-    );
-    expect(assembled.messages.find((m) => m.tool_call_id === "call_web")?.content).toBe(
-      "此前 web_search 的结果已省略（context budget，900 字）。需要时再搜索。",
-    );
-    expect(assembled.messages.find((m) => m.tool_call_id === "call_mcp")?.content).toBe(
-      "此前 mcp__notes__search 的结果已省略（900 字）。需要时再调用。",
-    );
+    const sh = assembled.messages.find((m) => m.tool_call_id === "call_sh")?.content ?? "";
+    expect(sh).toContain("此前 powershell 的结果已省略（Get-ChildItem，900 字）");
+    expect(sh).toContain("不要为了看旧输出而重跑");
+    expect(sh).toContain("命令：Get-ChildItem");
+    expect(sh).not.toContain("需要时再读");
+    expect(sh.length).toBeLessThanOrEqual(600);
+    const web = assembled.messages.find((m) => m.tool_call_id === "call_web")?.content ?? "";
+    expect(web).toContain("此前 web_search 的结果已省略（context budget，900 字）");
+    expect(web).toContain("查询：context budget");
+    expect(web).not.toContain("需要时再搜索");
+    expect(web.length).toBeLessThanOrEqual(600);
+    const mcp = assembled.messages.find((m) => m.tool_call_id === "call_mcp")?.content ?? "";
+    expect(mcp).toContain("此前 mcp__notes__search 的结果已省略（900 字）");
+    expect(mcp).not.toContain("需要时再调用");
+    expect(mcp.length).toBeLessThanOrEqual(600);
   });
 
   it("says a stubbed read was overwritten when a later write to that path succeeded", () => {
@@ -423,9 +433,14 @@ describe("assembleContext", () => {
       currentUser: userMessage("u2", "t2", "go on"),
       contextCharLimit: 100_000,
     });
-    expect(assembled.messages.find((m) => m.tool_call_id === "call_read")?.content).toBe(
-      "此前 read_file 的结果已省略（note.html，700 字）。该路径之后被改过，要新内容再读。",
-    );
+    const overwritten = assembled.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "";
+    expect(overwritten).toContain("此前 read_file 的结果已省略（note.html，700 字）");
+    expect(overwritten).toContain("该路径之后被改过");
+    expect(overwritten).toContain("派 explore");
+    expect(overwritten).not.toContain("要新内容再读");
+    expect(overwritten).not.toContain("需要时再读");
+    expect(overwritten.length).toBeLessThanOrEqual(600);
+    expect(body).toHaveLength(700);
   });
 
   it("keeps a failed write on the next request and stubs it after the model has replied", () => {
@@ -478,6 +493,80 @@ describe("assembleContext", () => {
     const note = JSON.parse(stubbed?.tool_calls?.[0]?.function.arguments ?? "{}").note as string;
     expect(note).toContain("write_file 写入 a.html 的内容，共 800 字");
     expect(note).toContain("这次调用失败，没有写入成功。");
+  });
+
+  it("puts an extract in an omitted read_file stub and leaves the disk message intact", () => {
+    const body = [
+      "# Install",
+      "export function prepareEnv() {",
+      "  return true;",
+      "}",
+      "function pullImages() {}",
+      "// more source " + "X".repeat(500),
+    ].join("\n");
+    const original = toolMessage({
+      id: "read",
+      callId: "call_read",
+      name: "read_file",
+      content: body,
+      arguments: { path: "docker/install.sh" },
+    });
+    const assembled = assembleContext({
+      systemPrompt: "sys",
+      history: [
+        userMessage("u0", "t0", "earlier"),
+        assistantCall("a", "t0", "call_read", "read_file", { path: "docker/install.sh" }),
+        original,
+      ],
+      currentUser: userMessage("u1", "t1", "continue"),
+      contextCharLimit: 100_000,
+    });
+    const stub = assembled.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "";
+    expect(stub).toContain("此前 read_file 的结果已省略（docker/install.sh，");
+    expect(stub).toContain("派 explore 去读，不要自己分段重读");
+    expect(stub).toContain("# Install");
+    expect(stub).toContain("export function prepareEnv()");
+    expect(stub).toContain("function pullImages()");
+    expect(stub).not.toContain("需要时再读");
+    expect(stub).not.toBe(body);
+    expect(stub.length).toBeLessThanOrEqual(600);
+    expect(original.content).toBe(body);
+  });
+
+  it("caps each omitted stub so many elisions cannot grow without bound", () => {
+    const body = "line\n".repeat(200) + "export function hugeHelper() { return 1 }\n" + "Z".repeat(4000);
+    const history: Message[] = [userMessage("u0", "t0", "survey")];
+    const originals: Message[] = [];
+    for (let i = 0; i < 80; i += 1) {
+      const callId = `call_${i}`;
+      history.push(assistantCall(`a${i}`, "t0", callId, "read_file", { path: `src/f${i}.ts` }));
+      const tool = toolMessage({
+        id: `r${i}`,
+        callId,
+        name: "read_file",
+        content: body,
+        arguments: { path: `src/f${i}.ts` },
+      });
+      originals.push(tool);
+      history.push(tool);
+    }
+    const assembled = assembleContext({
+      systemPrompt: "sys",
+      history,
+      currentUser: userMessage("u1", "t1", "next"),
+      contextCharLimit: 100_000,
+    });
+    const stubs = assembled.messages.filter((m) => m.role === "tool" && String(m.content).includes("的结果已省略"));
+    expect(stubs).toHaveLength(80);
+    for (const stub of stubs) {
+      const content = String(stub.content);
+      expect(content.length).toBeLessThanOrEqual(600);
+      expect(content).toContain("派 explore");
+      expect(content).not.toContain("需要时再读");
+    }
+    const stubChars = stubs.reduce((sum, m) => sum + String(m.content).length, 0);
+    expect(stubChars).toBeLessThanOrEqual(80 * 600);
+    expect(originals.every((m) => m.content === body)).toBe(true);
   });
 
   it("counts the last message's tool arguments against the history budget", () => {

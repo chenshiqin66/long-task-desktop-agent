@@ -3,6 +3,7 @@ import { errorSummary } from "./errorSummary.js";
 import { shouldReleaseStuck } from "./stickyTurns.js";
 import { bindMessageCollapse, refreshMessageCollapse } from "./messageCollapse.js";
 import { MSG_RUN_STATUS_CLASS } from "./runStatus.js";
+import { permissionCardCopy } from "./permissionCard.js";
 
 export { escapeHtml, formatMarkdown, looksOpenable, linkifyPlainText } from "./markdown.js";
 
@@ -800,27 +801,30 @@ export function appendPermissionCard(
     command?: string;
     once?: boolean;
     onAllow: () => void;
+    onAllowOnce?: () => void;
     onDeny: () => void;
     onStop: () => void;
   },
 ): HTMLElement {
+  const copy = permissionCardCopy(opts.once ? "mcp" : "turn");
   const card = el("div", { class: "permission-card", "data-request-id": opts.requestId });
-  const title = el("div", { class: "permission-title" }, opts.once ? "需要确认这次 MCP 调用" : "需要确认才能执行");
-  const hint = el(
-    "p",
-    { class: "permission-hint" },
-    opts.once
-      ? "只允许这一次调用。这一轮里的写操作、命令，以及其他 MCP 调用，仍会再问。停止会打断这一轮，但不会中止已经在后台运行的子代理。"
-      : "允许后，这一轮剩下的写操作和命令不再逐条询问。停止会打断这一轮，但不会中止已经在后台运行的子代理。认得出的删盘根、格式化磁盘命令始终不执行。",
-  );
+  const title = el("div", { class: "permission-title" }, copy.title);
+  const hint = el("p", { class: "permission-hint" }, copy.hint);
   const body = el("pre", { class: "permission-body" }, permissionCommandText(opts));
 
   const actions = el("div", { class: "permission-actions" });
-  const allowBtn = el("button", { type: "button", class: "perm-allow" }, opts.once ? "允许这一次" : "允许这一轮");
+  const allowOnceBtn = copy.allowOnceLabel
+    ? el("button", { type: "button", class: "perm-allow-once" }, copy.allowOnceLabel)
+    : null;
+  if (allowOnceBtn) {
+    allowOnceBtn.setAttribute("aria-label", "只放行当前这一条写操作或命令");
+  }
+  const allowBtn = el("button", { type: "button", class: "perm-allow" }, copy.allowLabel);
   allowBtn.setAttribute("aria-label", opts.once ? "只允许这一次 MCP 调用" : "允许这一轮剩下的写操作");
-  const denyBtn = el("button", { type: "button", class: "perm-deny" }, "拒绝");
-  const stopBtn = el("button", { type: "button", class: "perm-stop" }, "停止");
+  const denyBtn = el("button", { type: "button", class: "perm-deny" }, copy.denyLabel);
+  const stopBtn = el("button", { type: "button", class: "perm-stop" }, copy.stopLabel);
   const dismiss = () => {
+    if (allowOnceBtn) allowOnceBtn.disabled = true;
     allowBtn.disabled = true;
     denyBtn.disabled = true;
     stopBtn.disabled = true;
@@ -831,6 +835,12 @@ export function appendPermissionCard(
       container.innerHTML = "";
     }
   };
+  if (allowOnceBtn) {
+    allowOnceBtn.onclick = () => {
+      dismiss();
+      opts.onAllowOnce?.();
+    };
+  }
   allowBtn.onclick = () => {
     dismiss();
     opts.onAllow();
@@ -843,7 +853,8 @@ export function appendPermissionCard(
     dismiss();
     opts.onStop();
   };
-  actions.append(allowBtn, denyBtn, stopBtn);
+  if (allowOnceBtn) actions.append(allowOnceBtn, allowBtn, denyBtn, stopBtn);
+  else actions.append(allowBtn, denyBtn, stopBtn);
   card.append(title, body, hint, actions);
   container.hidden = false;
   container.appendChild(card);

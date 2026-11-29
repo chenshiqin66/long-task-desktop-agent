@@ -6,11 +6,15 @@ import {
   MSG_RUN_STATUS_CLASS,
   MSG_RUN_STATUS_DOTS_CLASS,
   MSG_RUN_STATUS_TEXT_CLASS,
+  RUN_STATUS_GENERATING_IMAGE,
+  RUN_STATUS_GENERATING_SPEECH,
+  RUN_STATUS_GENERATING_VIDEO,
   RUN_STATUS_THINKING,
   RUN_STATUS_TOOL,
   assistantRunPhase,
   assistantRunStatusLabel,
   assistantRunStatusStem,
+  isAssistantWaitPhase,
 } from "../dist/src/renderer/runStatus.js";
 
 assert.equal(MSG_RUN_STATUS_CLASS, "is-run-status");
@@ -20,13 +24,29 @@ assert.equal(RUN_STATUS_THINKING, "正在思考…");
 assert.equal(RUN_STATUS_TOOL, "正在使用工具");
 assert.equal(assistantRunStatusLabel("thinking"), "正在思考…");
 assert.equal(assistantRunStatusLabel("tool"), "正在使用工具");
+assert.equal(assistantRunStatusLabel("generating_image"), "正在生成图片");
+assert.equal(assistantRunStatusLabel("generating_video"), "正在生成视频");
+assert.equal(assistantRunStatusLabel("generating_speech"), "正在合成语音");
 assert.equal(assistantRunStatusLabel("streaming"), null);
 assert.equal(assistantRunStatusLabel("idle"), null);
+assert.equal(RUN_STATUS_GENERATING_IMAGE, "正在生成图片");
+assert.equal(RUN_STATUS_GENERATING_VIDEO, "正在生成视频");
+assert.equal(RUN_STATUS_GENERATING_SPEECH, "正在合成语音");
+assert.equal(isAssistantWaitPhase("thinking"), true);
+assert.equal(isAssistantWaitPhase("tool"), true);
+assert.equal(isAssistantWaitPhase("generating_image"), true);
+assert.equal(isAssistantWaitPhase("generating_video"), true);
+assert.equal(isAssistantWaitPhase("generating_speech"), true);
+assert.equal(isAssistantWaitPhase("streaming"), false);
+assert.equal(isAssistantWaitPhase("idle"), false);
 
 // The thinking label keeps the ellipsis in aria text; the painted stem does not,
 // so the bouncing dots do not grow a second set of dots.
 assert.equal(assistantRunStatusStem("thinking"), "正在思考");
 assert.equal(assistantRunStatusStem("tool"), "正在使用工具");
+assert.equal(assistantRunStatusStem("generating_image"), "正在生成图片");
+assert.equal(assistantRunStatusStem("generating_video"), "正在生成视频");
+assert.equal(assistantRunStatusStem("generating_speech"), "正在合成语音");
 
 assert.equal(assistantRunPhase({ running: true }), "thinking");
 assert.equal(assistantRunPhase({ running: true, hasTools: false, hasStreamText: false }), "thinking");
@@ -42,6 +62,15 @@ assert.equal(assistantRunPhase({ running: true, asking: true }), "idle");
 assert.equal(assistantRunPhase({ running: true, placeholder: true }), "idle");
 assert.equal(assistantRunPhase({ running: true, hasTools: true, placeholder: true }), "idle");
 assert.equal(assistantRunPhase({ running: true, hasTools: true, stopping: true }), "idle");
+assert.equal(assistantRunPhase({ running: true, generating: "image" }), "generating_image");
+assert.equal(assistantRunPhase({ running: true, generating: "video" }), "generating_video");
+assert.equal(assistantRunPhase({ running: true, generating: "speech" }), "generating_speech");
+// Dots stay on the placeholder after the turn ends, until media arrives.
+assert.equal(assistantRunPhase({ running: false, generating: "image" }), "generating_image");
+assert.equal(assistantRunPhase({ running: true, stopping: true, generating: "image" }), "generating_image");
+assert.equal(assistantRunPhase({ running: true, placeholder: true, generating: "image" }), "generating_image");
+// Streamed text still wins, so a reply is never covered by the waiting row.
+assert.equal(assistantRunPhase({ running: true, hasStreamText: true, generating: "image" }), "streaming");
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const statusSrc = readFileSync(join(root, "src/renderer/runStatus.ts"), "utf8");
@@ -57,14 +86,23 @@ assert.doesNotMatch(css, /正在输入/);
 // Waiting row is never treated as a hidden blank gap, so the robot stays visible.
 assert.match(uiSrc, /function isBlankGap[\s\S]*classList\.contains\(MSG_RUN_STATUS_CLASS\)\) return false/);
 
-// Status is painted on send/replay, follows tool and text events, and is cleared on end.
-assert.match(mainSrc, /paintMessageRunStatus\(next\.streamingEl, "thinking"\)/);
+// Status is painted on send, follows tool and text events, and is cleared on end.
+// "重新问" only fills the composer, so it no longer paints a thinking row.
 assert.match(mainSrc, /paintMessageRunStatus\(run\.streamingEl, "thinking"\)/);
+assert.doesNotMatch(mainSrc, /paintMessageRunStatus\(next\.streamingEl, "thinking"\)/);
 assert.match(mainSrc, /function syncAssistantRunStatus/);
 assert.match(mainSrc, /showRunStatus[\s\S]*syncAssistantRunStatus\(run\)/);
 assert.match(mainSrc, /if \(run\.streamBuffer\.trim\(\)\) syncAssistantRunStatus\(run, host\)/);
 assert.match(mainSrc, /syncAssistantRunStatus\(run, host, true\)/);
 assert.match(mainSrc, /clearMessageRunStatus/);
+
+// Image / video / speech waiting bubbles reuse the same three bouncing dots.
+assert.match(mainSrc, /paintMessageRunStatus\(run\.streamingEl, "generating_image"\)/);
+assert.match(mainSrc, /paintMessageRunStatus\(run\.streamingEl, "generating_video"\)/);
+assert.match(mainSrc, /paintMessageRunStatus\(run\.streamingEl, "generating_speech"\)/);
+assert.match(mainSrc, /function generatingKindOf/);
+assert.match(mainSrc, /generating,/);
+assert.match(mainSrc, /if \(filled instanceof HTMLElement\) clearMessageRunStatus\(filled\)/);
 
 // Composer copy stays on its own labels; the row does not invent a conflicting phrase.
 assert.match(mainSrc, /思考中/);

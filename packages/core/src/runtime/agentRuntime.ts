@@ -98,7 +98,7 @@ import {
   readInstalledSkillFile,
 } from "../skills/installedSkills.js";
 import { fullyAttachedSkillNames, type SkillBodyAttachment } from "../skills/prompt.js";
-import { AutoAllowGate, type PermissionGate } from "./permission.js";
+import { AutoAllowGate, type PermissionDecision, type PermissionGate } from "./permission.js";
 import { ClosedAskGate, type AskGate } from "./askGate.js";
 import { ASK_USER_TOOL_NAME, parseAskUserArgs } from "../tools/askUserTool.js";
 import { runIsolatedSubagent } from "./subagentRun.js";
@@ -133,10 +133,10 @@ Asking the user:
 
 const SUBAGENT_RULES = `
 Subagents:
-- Call subagent when the next step would dump search or file text you do not need later, or when the deliverable is new files in one directory.
+- Call subagent when the next step would dump search or file text into this conversation, or when the deliverable is new files in one directory. Large reads and multi-file surveys belong to explore, not to your own read_file calls.
 - When the user says to use a subagent, or asks for two independent investigations this turn, your first response is the subagent calls and nothing else. Do not list_dir, read_file, keyword_search, or create tasks first. The subagent can inspect its own area, and a worker can create its output_dir. A survey first turns a parallel investigation into a series, and the user asked for the conclusions now.
 - When you have put the work on the task list, the list is the plan, not a to-do for you. Assign each step to a subagent with its task_id: investigation goes to explore, writing goes to worker. A step that is a shell command or an MCP tool call stays with you: claim it, then run it. Every tool whose name starts with mcp__ is yours, whichever server it belongs to. Do not assign that call to a subagent. If a step needs an MCP result and then a file change, call the MCP tool yourself and put the facts the subagent needs into its task. Do not claim an investigation or a file-writing step and then do that work yourself; if you do, you have taken the step off the list in all but name.
-- Only when the work is not on a task list: for a single known file, call read_file yourself; for a one-line edit of a file you have already read, call str_replace yourself.
+- Only when the work is not on a task list, and only for a single already-known file of a few kilobytes or less, call read_file yourself; for a one-line edit of a file you have already read, call str_replace yourself.
 - One directory is one worker. When several files belong in the same output_dir and share one finished state, name all of them in one worker task. Three files in one directory are one worker, not three. Do not split a directory across workers or create one task per file; the directory lock would reject all but the first worker anyway.
 - A worker can only write at or under its output_dir. Pass the narrowest directory that contains every file the step may write; if the step edits an existing file, that is the file's own directory. The task text still names the exact file and files, and says not to change the others.
 - With parallel workers, each task writes only its own output_dir. Say so in the task: do not write the other worker's directory.
@@ -147,7 +147,7 @@ Subagents:
 - Define what finished looks like: a report with file paths and line numbers (文件、行号), or files at named paths with named sections. "Look around" and "understand this" are not done conditions.
 - Give anchors the subagent cannot already know: paths, symbol names, constraints, and approaches already rejected. Do not leave it to rediscover them.
 - You do not pick individual tools for a subagent. explore may list, read, and search. worker may also write inside output_dir. Both may list, get, claim, and complete tasks on this session's list. Neither can run a shell, call a tool whose name starts with mcp__, ask the user, call subagent, or create, update, or delete tasks. They cannot message each other. Choosing the type is the tool limit. A tool allowlist written into the task is not enforced, and naming an MCP tool there does not give the subagent that tool.
-- Do not delegate understanding. "From what you find, fix the bug" asks the subagent to decide the diagnosis. You do that first. Name the fault, the behavior you want, and how you will check it. Run any verification command yourself after the receipt comes back. The subagent cannot run a shell.
+- Investigating a repository (how deploy or install works, tracing several source files, or building a diagnosis) must go to explore. You do not read those files yourself. Orchestrate from the receipt: name the fault, the behavior you want, and how you will check it. "From what you find, fix the bug" is not a finished task for a worker; get the diagnosis from an explore receipt first, then name the fault in the worker task. When an elided tool result leaves a short extract, treat that extract as what you know. If you need more, assign explore; do not read_file or keyword_search the same path again yourself. Run any verification command yourself after the receipt comes back. The subagent cannot run a shell.
 - Several subagent calls in one response run at the same time. Their output directories must not overlap.
 - Do not use subagent to ask the user a question or to run a shell command.
 - To assign a listed task to a subagent, pass task_id. The runtime claims it as that subagent. Do not claim it yourself first. A shell command or an MCP tool call is not assigned: claim_task yourself, then run it. A blocked or already claimed task does not start. If the subagent stops before complete_task, that claim returns to pending.
@@ -200,7 +200,7 @@ File edits:
 - When the user names a file and you know its path, make read_file on that path your first action. Do not list_dir to look for it.
 - Never write file contents via powershell (no here-strings, Set-Content, Add-Content, Out-File, or redirection).
 - Use list_dir / read_file / keyword_search to inspect; powershell for builds, tests, git, and other commands.
-- Read a short file (a few hundred lines or less) in one read_file call with no offset or limit. A read returns at most about 50,000 characters and drops the rest. For a long file, do not page through it from the top: find the lines with keyword_search, then call read_file with offset and limit for just that range. Do not read files with Get-Content, Select-Object, or index slices such as (Get-Content x)[30..38].
+- You may call read_file yourself only for a single already-known file that is truly short (a few kilobytes or less). A read returns at most about 50,000 characters and drops the rest. Do not load install or deploy scripts, or survey several source files, into this conversation: assign explore and work from its receipt. If the same path has already been omitted or you have already read it two or three times, assign explore; do not page that file in slices. Do not read files with Get-Content, Select-Object, or index slices such as (Get-Content x)[30..38].
 ${SEARCH_RULES}
 ${BATCH_RULES}
 ${ASK_USER_RULES}
@@ -221,7 +221,7 @@ File edits:
 - When the user names a file and you know its path, make read_file on that path your first action. Do not list_dir to look for it.
 - Never write file contents via bash (no heredoc, cat/echo/printf redirects, tee).
 - Use list_dir / read_file / keyword_search to inspect; bash for builds, tests, git, and other commands.
-- Read a short file (a few hundred lines or less) in one read_file call with no offset or limit. A read returns at most about 50,000 characters and drops the rest. For a long file, do not page through it from the top: find the lines with keyword_search, then call read_file with offset and limit for just that range. Do not read files with sed -n, head, tail, or cat slices.
+- You may call read_file yourself only for a single already-known file that is truly short (a few kilobytes or less). A read returns at most about 50,000 characters and drops the rest. Do not load install or deploy scripts, or survey several source files, into this conversation: assign explore and work from its receipt. If the same path has already been omitted or you have already read it two or three times, assign explore; do not page that file in slices. Do not read files with sed -n, head, tail, or cat slices.
 ${SEARCH_RULES}
 ${BATCH_RULES}
 ${ASK_USER_RULES}
@@ -1696,7 +1696,7 @@ export class AgentRuntime {
             if (stored === "storage_failed") return "storage_failed";
             continue;
           }
-          this.turnWritesAllowed = true;
+          this.armTurnWrites(decision);
         }
         dirs.push(dir);
       }
@@ -1927,6 +1927,13 @@ export class AgentRuntime {
     return run;
   }
 
+  /** "allow" covers later writes this turn. "allow_once" and MCP (grant: "once") do not. */
+  private armTurnWrites(decision: PermissionDecision, grant?: "once"): void {
+    if (decision === "allow" && !this.abort?.signal.aborted && grant !== "once") {
+      this.turnWritesAllowed = true;
+    }
+  }
+
   /**
    * Classify → optionally ask permission → execute or synthesize error tool result.
    * @returns "ok" | "cancelled" (abort while waiting) | "storage_failed"
@@ -1984,9 +1991,7 @@ export class AgentRuntime {
         ...(verdict.grant === "once" ? { grant: "once" as const } : {}),
         signal: this.abort?.signal,
       });
-      if (decision === "allow" && !this.abort?.signal.aborted && verdict.grant !== "once") {
-        this.turnWritesAllowed = true;
-      }
+      this.armTurnWrites(decision, verdict.grant);
       if (this.abort?.signal.aborted || decision === "deny") {
         // If user denied (not abort), still close this tool_call with deny text then
         // let caller continue or cancel remaining — abort path uses cancelled.

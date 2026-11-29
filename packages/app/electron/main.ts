@@ -1128,7 +1128,7 @@ app.whenReady().then(async () => {
   ipcMain.handle(
     "agent:permissionRespond",
     async (_e, requestId: string, decision: PermissionDecision) => {
-      if (decision !== "allow" && decision !== "deny") return false;
+      if (decision !== "allow" && decision !== "allow_once" && decision !== "deny") return false;
       for (const live of lives.values()) {
         if (live.permissions.respond(requestId, decision)) return true;
       }

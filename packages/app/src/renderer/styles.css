@@ -3353,7 +3353,11 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
   position: relative;
 }
 
-/* Fade the last 2–3 lines so the fold is obvious. The toggle sits outside the clamped body. */
+/* Fade the last 2–3 lines so the fold is obvious. The toggle label sits in this fade. */
+.msg.assistant:has(.msg-collapse-toggle) {
+  position: relative;
+}
+
 .msg.assistant .msg-body.is-collapsed::after {
   content: "";
   position: absolute;
@@ -3372,16 +3376,16 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
 
 .msg-collapse-toggle {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: center;
   gap: 8px;
   width: 100%;
   max-width: 100%;
-  margin-top: 10px;
-  padding: 8px 14px;
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 12%, var(--paper-elev));
+  margin: 0;
+  padding: 0 14px 0.4em;
+  border: none;
+  border-radius: 0;
+  background: transparent;
   color: var(--accent-ink);
   font-family: var(--font-ui);
   font-size: var(--text-sm);
@@ -3391,11 +3395,20 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
   cursor: pointer;
 }
 
+/* Overlay the clamped fade; no separate bar under the message. */
+.msg.assistant .msg-body.is-collapsed + .msg-collapse-toggle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3.8em;
+  z-index: 1;
+}
+
 .msg-collapse-toggle:hover,
 .msg-collapse-toggle:focus-visible {
-  background: color-mix(in srgb, var(--accent) 20%, var(--paper-elev));
+  background: transparent;
   color: var(--ink);
-  border-color: color-mix(in srgb, var(--accent) 46%, var(--line));
 }
 
 .msg-collapse-toggle::before {
@@ -3407,12 +3420,31 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
   transform: translateY(-0.1em) rotate(45deg);
 }
 
+/* Expanded text sits on the same transparent-to-white fade, below the full reply. */
 .msg-collapse-toggle[aria-expanded="true"] {
-  margin-top: 14px;
-  background: transparent;
-  border-color: var(--line);
+  position: static;
+  height: auto;
+  margin-top: 0;
+  padding: 1.6em 14px 0.45em;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, #fff 72%, var(--paper-elev)) 62%,
+    color-mix(in srgb, #fff 94%, var(--paper-elev)) 100%
+  );
   color: var(--accent-ink);
   font-weight: 600;
+}
+
+.msg-collapse-toggle[aria-expanded="true"]:hover,
+.msg-collapse-toggle[aria-expanded="true"]:focus-visible {
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, #fff 72%, var(--paper-elev)) 62%,
+    color-mix(in srgb, #fff 94%, var(--paper-elev)) 100%
+  );
+  color: var(--accent-ink);
 }
 
 .msg-collapse-toggle[aria-expanded="true"]::before {
@@ -3901,11 +3933,13 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
 .permission-actions {
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding-top: 2px;
 }
 
 .perm-allow,
+.perm-allow-once,
 .perm-deny,
 .perm-stop {
   font-family: var(--font-ui);
@@ -3919,6 +3953,12 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
 
 .perm-allow {
   background: color-mix(in srgb, var(--teal-bright) 28%, #fff);
+  border-color: color-mix(in srgb, var(--teal) 30%, var(--line));
+  color: var(--accent-ink);
+}
+
+.perm-allow-once {
+  background: #fff;
   border-color: color-mix(in srgb, var(--teal) 30%, var(--line));
   color: var(--accent-ink);
 }
@@ -4425,7 +4465,7 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
   display: block;
 }
 
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed) .composer-resize {
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)) .composer-resize {
   display: none;
 }
 
@@ -5061,19 +5101,19 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
   filter: none;
 }
 
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed) :is(#btn-send, #explain-send):not(.is-answer) {
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)) :is(#btn-send, #explain-send):not(.is-answer) {
   width: 26px;
   height: 26px;
   min-width: 26px;
 }
 
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed) :is(#btn-send, #explain-send):not(.is-answer) svg {
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)) :is(#btn-send, #explain-send):not(.is-answer) svg {
   width: 26px;
   height: 26px;
 }
 
 /* One row: placeholder and the buttons. The other pane stays like this until it is clicked. */
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed) {
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)) {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -5083,7 +5123,7 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
 }
 
 /* Collapsed main composer keeps the kind rail; only the active tab shows. */
-#composer:is(.is-compact, .is-thinking, .is-collapsed) {
+#composer:is(.is-compact, .is-collapsed) {
   display: grid;
   grid-template-columns: auto 1fr;
   align-items: stretch;
@@ -5093,24 +5133,24 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
   min-height: 34px;
 }
 
-#composer:is(.is-compact, .is-thinking, .is-collapsed) .composer-kind {
+#composer:is(.is-compact, .is-collapsed) .composer-kind {
   width: auto;
   min-width: 0;
   padding: 0 6px 0 10px;
 }
 
-#composer:is(.is-compact, .is-thinking, .is-collapsed) .composer-kind-tab:not(.is-active) {
+#composer:is(.is-compact, .is-collapsed) .composer-kind-tab:not(.is-active) {
   display: none;
 }
 
-#composer:is(.is-compact, .is-thinking, .is-collapsed) .composer-kind-tab.is-active {
+#composer:is(.is-compact, .is-collapsed) .composer-kind-tab.is-active {
   flex: 0 0 auto;
   border-bottom: none;
   padding: 4px 9px;
   font-size: 11px;
 }
 
-#composer:is(.is-compact, .is-thinking, .is-collapsed) .composer-body {
+#composer:is(.is-compact, .is-collapsed) .composer-body {
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -5121,13 +5161,13 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
 }
 
 /* Folded composer is one row: no divider line / toolbar padding. */
-#composer:is(.is-compact, .is-thinking, .is-collapsed) .composer-actions {
+#composer:is(.is-compact, .is-collapsed) .composer-actions {
   border-top: 0;
   padding-top: 0;
 }
 
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed) .composer-images,
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed) .btn-image,
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)) .composer-images,
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)) .btn-image,
 #explain-composer .composer-images,
 #explain-composer .btn-image {
   display: none;
@@ -5142,12 +5182,12 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
   color: var(--teal);
 }
 
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed) .composer-input {
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)) .composer-input {
   flex: 1 1 auto;
   grid-column: auto;
 }
 
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed) :is(#input, #explain-input) {
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)) :is(#input, #explain-input) {
   display: block;
   box-sizing: border-box;
   height: 26px;
@@ -5160,11 +5200,11 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
   overflow: hidden;
 }
 
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed) :is(#input, #explain-input)::placeholder {
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)) :is(#input, #explain-input)::placeholder {
   line-height: 26px;
 }
 
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed) .composer-actions {
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)) .composer-actions {
   flex: none;
   grid-column: auto;
   gap: 2px;
@@ -5172,17 +5212,17 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
   margin-top: 0;
 }
 
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed) .composer-model,
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed) .composer-model-empty {
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)) .composer-model,
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)) .composer-model-empty {
   display: none;
 }
 
-#composer:is(.is-compact, .is-thinking, .is-collapsed) .composer-video-chip,
-#composer:is(.is-compact, .is-thinking, .is-collapsed) .composer-image-chip {
+#composer:is(.is-compact, .is-collapsed) .composer-video-chip,
+#composer:is(.is-compact, .is-collapsed) .composer-image-chip {
   display: none;
 }
 
-:is(#composer, #explain-composer):is(.is-compact, .is-thinking, .is-collapsed).is-locked.has-draft .composer-lock-note {
+:is(#composer:is(.is-compact, .is-collapsed), #explain-composer:is(.is-compact, .is-thinking, .is-collapsed)).is-locked.has-draft .composer-lock-note {
   position: absolute;
   margin: 0;
   max-width: 100%;

@@ -152,7 +152,7 @@ contextBridge.exposeInMainWorld("agent", {
     ipcRenderer.on("agent:explain-event", listener);
     return () => ipcRenderer.removeListener("agent:explain-event", listener);
   },
-  respondPermission: (requestId: string, decision: "allow" | "deny") =>
+  respondPermission: (requestId: string, decision: "allow" | "allow_once" | "deny") =>
     ipcRenderer.invoke("agent:permissionRespond", requestId, decision),
   answerAsk: (requestId: string, text: string) =>
     ipcRenderer.invoke("agent:answerAsk", requestId, text),

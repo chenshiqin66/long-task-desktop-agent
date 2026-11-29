@@ -148,9 +148,10 @@ export function attachMcpLibrary(
   };
 
   const openForm = (server?: McpServerView) => {
+    const target = mcpFormTarget(server);
     formOpen = true;
-    editing = server?.name ?? null;
-    modalTitle.textContent = server ? "编辑连接" : "添加连接";
+    editing = target?.name ?? null;
+    modalTitle.textContent = target ? "编辑连接" : "添加连接";
     formError.hidden = true;
     if (!modal.open) modal.showModal();
     labelInput.value = server && server.label !== server.name ? server.label : "";
@@ -271,19 +272,36 @@ export function attachMcpLibrary(
   cancelBtn.onclick = () => closeForm();
   modalClose.onclick = () => closeForm();
   modal.addEventListener("click", (ev) => {
-    if (ev.target === modal) closeForm();
+    if (shouldCloseMcpModalOnOverlayClick(ev.target, modal)) closeForm();
   });
   modal.addEventListener("close", resetFormState);
   form.onsubmit = (ev) => {
     ev.preventDefault();
     void run(async () => {
-      const name = nameInput.value.trim();
-      if (!editing && !isServerName(name)) {
+      const planned = planMcpSave({
+        editing,
+        name: nameInput.value.trim(),
+        taken: listed,
+      });
+      if (planned.action === "add" && !isServerName(planned.name)) {
         throw new Error("地址或命令还没写完整，连接标识会跟着生成");
       }
+      if (planned.action === "add") nameInput.value = planned.name;
       const input = readForm();
-      if (editing) await window.agent.updateMcpServer(editing, input);
-      else await window.agent.addMcpServer(input);
+      if (planned.action === "update") {
+        await window.agent.updateMcpServer(planned.name, input);
+      } else {
+        try {
+          await window.agent.addMcpServer({ ...input, name: planned.name });
+        } catch (err) {
+          const taken = takenNameFromAddError(err);
+          if (!taken) throw err;
+          const retryName = unusedName(planned.name, listed.includes(taken) ? listed : [...listed, taken]);
+          if (!isServerName(retryName) || retryName === planned.name) throw err;
+          nameInput.value = retryName;
+          await window.agent.addMcpServer({ ...input, name: retryName });
+        }
+      }
       closeForm();
     });
   };
@@ -424,7 +442,40 @@ function slugify(raw: string): string | null {
   return isServerName(slug) ? slug : null;
 }
 
-function unusedName(base: string, taken: readonly string[]): string {
+export function shouldCloseMcpModalOnOverlayClick(
+  _target: EventTarget | null,
+  _modal: EventTarget,
+): boolean {
+  // The dimmed backdrop is part of the <dialog> element. Closing on that click
+  // made it too easy to discard a half-filled form.
+  return false;
+}
+
+export function mcpFormTarget(value: unknown): McpServerView | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  // A click event passed to openForm must not be treated as "edit this server".
+  if ("preventDefault" in value && "currentTarget" in value) return undefined;
+  const name = "name" in value ? (value as McpServerView).name : undefined;
+  if (typeof name !== "string" || !name.trim()) return undefined;
+  return value as McpServerView;
+}
+
+export function planMcpSave(opts: {
+  editing: string | null;
+  name: string;
+  taken: readonly string[];
+}): { action: "update"; name: string } | { action: "add"; name: string } {
+  const editing = opts.editing?.trim() || null;
+  if (editing) return { action: "update", name: editing };
+  return { action: "add", name: unusedName(opts.name.trim(), opts.taken) };
+}
+
+function takenNameFromAddError(err: unknown): string | null {
+  const match = /^已有 MCP server (.+)$/.exec(plainError(err));
+  return match?.[1]?.trim() || null;
+}
+
+export function unusedName(base: string, taken: readonly string[]): string {
   if (!taken.includes(base)) return base;
   for (let n = 2; n < 100; n += 1) {
     const suffix = `-${n}`;

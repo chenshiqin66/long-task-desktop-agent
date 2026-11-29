@@ -1,6 +1,7 @@
 import type { ToolRisk } from "../tools/policy.js";
 
-export type PermissionDecision = "allow" | "deny";
+/** "allow" arms later writes in this turn; "allow_once" only covers this call. */
+export type PermissionDecision = "allow" | "allow_once" | "deny";
 
 export interface PermissionRequest {
   /** Correlates UI response with this gate wait. */

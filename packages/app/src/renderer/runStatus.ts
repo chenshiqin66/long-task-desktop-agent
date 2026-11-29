@@ -6,12 +6,32 @@ export const MSG_RUN_STATUS_DOTS_CLASS = "msg-run-dots";
 
 export const RUN_STATUS_THINKING = "正在思考…";
 export const RUN_STATUS_TOOL = "正在使用工具";
+export const RUN_STATUS_GENERATING_IMAGE = "正在生成图片";
+export const RUN_STATUS_GENERATING_VIDEO = "正在生成视频";
+export const RUN_STATUS_GENERATING_SPEECH = "正在合成语音";
 
-export type AssistantRunPhase = "thinking" | "tool" | "streaming" | "idle";
+export type AssistantRunPhase =
+  | "thinking"
+  | "tool"
+  | "streaming"
+  | "idle"
+  | "generating_image"
+  | "generating_video"
+  | "generating_speech";
+
+export type AssistantWaitPhase =
+  | "thinking"
+  | "tool"
+  | "generating_image"
+  | "generating_video"
+  | "generating_speech";
 
 export function assistantRunStatusLabel(phase: AssistantRunPhase): string | null {
   if (phase === "thinking") return RUN_STATUS_THINKING;
   if (phase === "tool") return RUN_STATUS_TOOL;
+  if (phase === "generating_image") return RUN_STATUS_GENERATING_IMAGE;
+  if (phase === "generating_video") return RUN_STATUS_GENERATING_VIDEO;
+  if (phase === "generating_speech") return RUN_STATUS_GENERATING_SPEECH;
   return null;
 }
 
@@ -22,20 +42,33 @@ export function assistantRunPhase(opts: {
   stopping?: boolean;
   asking?: boolean;
   placeholder?: boolean;
+  generating?: "image" | "video" | "speech" | null;
 }): AssistantRunPhase {
-  if (!opts.running || opts.stopping || opts.asking || opts.hasStreamText || opts.placeholder) {
-    return opts.hasStreamText ? "streaming" : "idle";
+  if (opts.hasStreamText) return "streaming";
+  if (opts.generating === "image") return "generating_image";
+  if (opts.generating === "video") return "generating_video";
+  if (opts.generating === "speech") return "generating_speech";
+  if (!opts.running || opts.stopping || opts.asking || opts.placeholder) {
+    return "idle";
   }
   if (opts.hasTools) return "tool";
   return "thinking";
 }
 
 /** Stem shown before the animated dots, so the thinking label does not grow a second ellipsis. */
-export function assistantRunStatusStem(phase: "thinking" | "tool"): string {
-  return phase === "thinking" ? "正在思考" : RUN_STATUS_TOOL;
+export function assistantRunStatusStem(phase: AssistantWaitPhase): string {
+  if (phase === "thinking") return "正在思考";
+  if (phase === "tool") return RUN_STATUS_TOOL;
+  if (phase === "generating_image") return RUN_STATUS_GENERATING_IMAGE;
+  if (phase === "generating_video") return RUN_STATUS_GENERATING_VIDEO;
+  return RUN_STATUS_GENERATING_SPEECH;
 }
 
-export function paintMessageRunStatus(body: HTMLElement, phase: "thinking" | "tool"): void {
+export function isAssistantWaitPhase(phase: AssistantRunPhase): phase is AssistantWaitPhase {
+  return assistantRunStatusLabel(phase) !== null;
+}
+
+export function paintMessageRunStatus(body: HTMLElement, phase: AssistantWaitPhase): void {
   const msg = body.closest(".msg");
   if (!(msg instanceof HTMLElement)) return;
   msg.classList.add(MSG_RUN_STATUS_CLASS);

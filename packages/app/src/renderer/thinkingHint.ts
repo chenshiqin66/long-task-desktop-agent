@@ -1,6 +1,7 @@
 /**
- * Placeholder of the folded main composer while the agent is working.
- * The label is the run phase ("思考中", "执行工具", …); the ellipsis plays on a loop.
+ * Placeholder of the main composer while the agent is working.
+ * Folded: the run phase ("思考中", "执行工具", …). Expanded: always "思考中".
+ * The ellipsis plays on a loop.
  */
 
 export const THINKING_FALLBACK = "思考中";
@@ -12,6 +13,11 @@ export const THINKING_FRAME_MS = 450;
 export function thinkingLabel(status: string | null | undefined): string {
   const label = (status ?? "").replace(/[\s….。]+$/u, "").trim();
   return label || THINKING_FALLBACK;
+}
+
+/** Folded run bar keeps the live phase; the expanded read-only box shows "思考中……". */
+export function thinkingComposerLabel(collapsed: boolean, liveStatus?: string | null): string {
+  return collapsed ? thinkingLabel(liveStatus) : THINKING_FALLBACK;
 }
 
 export function thinkingText(label: string, frame: number): string {

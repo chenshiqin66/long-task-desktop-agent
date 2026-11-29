@@ -230,6 +230,9 @@ describe("memory in the assembled context", () => {
       msg("a2", "assistant", "", { tool_calls: [toolCall("c2", "list_dir", '{"path":"."}')] }),
       msg("t2", "tool", "a.txt", { name: "list_dir", tool_call_id: "c2", tool_call_arguments: '{"path":"."}' }),
     ], new Set());
-    expect(out[2]!.content).toBe("此前 memory_read 的结果已省略（deadline，800 字）。需要时再调用。");
+    const stub = out[2]!.content;
+    expect(stub).toContain("此前 memory_read 的结果已省略（deadline，800 字）");
+    expect(stub).not.toContain("需要时再调用");
+    expect(stub.length).toBeLessThanOrEqual(600);
   });
 });

@@ -180,6 +180,39 @@ describe("permission gate", () => {
     expect(events.some((e) => e.type === "done" && e.reason === "completed")).toBe(true);
   });
 
+  it("allow_once executes this write but still asks for later writes in the same turn", async () => {
+    let calls = 0;
+    const provider: LlmProvider = {
+      chatStream() {
+        calls += 1;
+        if (calls === 1) return bashCall("rm a.txt");
+        if (calls === 2) return bashCall("rm b.txt");
+        return (async function* () {
+          yield { type: "text", text: "done" };
+        })();
+      },
+    };
+    const gate = new DeferredPermissionGate();
+    const events: RuntimeEvent[] = [];
+    const rt = new AgentRuntime({
+      workspacePath: workspace,
+      config: config(),
+      provider,
+      permissions: gate,
+    });
+    rt.onEvent((e) => {
+      events.push(e);
+      if (e.type === "permission_request") {
+        queueMicrotask(() => gate.respond(e.request_id, "allow_once"));
+      }
+    });
+    const meta = await rt.createSession();
+    await rt.submit(meta.session_id, "delete two");
+    expect(events.filter((e) => e.type === "permission_request")).toHaveLength(2);
+    expect(calls).toBe(3);
+    expect(events.some((e) => e.type === "done" && e.reason === "completed")).toBe(true);
+  });
+
   it("denying one write does not cover the next write", async () => {
     let calls = 0;
     const provider: LlmProvider = {

@@ -18,6 +18,7 @@ import {
   refreshStickyTurns,
   setRichText,
   setToolDetailContent,
+  mediaSrcOf,
   type MediaSrc,
 } from "./ui.js";
 import { defaultMediaFileName, parseDataUrl } from "../mediaExport.js";
@@ -65,17 +66,27 @@ import {
 } from "./memoryView.js";
 import { mountExplainPane, type ExplainPane } from "./explainPane.js";
 import { paintSendButton } from "./sendButton.js";
-import { createThinkingHint, thinkingLabel } from "./thinkingHint.js";
+import { createThinkingHint, thinkingComposerLabel, thinkingLabel } from "./thinkingHint.js";
 import {
   MSG_RUN_STATUS_CLASS,
   assistantRunPhase,
   clearMessageRunStatus,
+  isAssistantWaitPhase,
   paintMessageRunStatus,
 } from "./runStatus.js";
 import { paintAddButtons } from "./addButton.js";
+import { sessionSidebarMark } from "./sessionSidebarMark.js";
 import { installTooltips } from "./tooltip.js";
 import { attachComposerResize } from "./composerResize.js";
 import { attachComposerCollapse, type ComposerCollapse } from "./composerCollapse.js";
+import { composerTasksButtonVisible, paintComposerToolbarVisibility } from "./composerToolVisibility.js";
+import {
+  MIC_DICTATION_STATUS,
+  applyMicAsrTranscript,
+  beginMicDictation,
+  createMicDictationState,
+  shouldClearDictationStatus,
+} from "./micDictation.js";
 import {
   bindQuestionBubbleToggle,
   expandTurnForQuestion,
@@ -85,6 +96,11 @@ import {
   setQuestionsOnly as setBoardQuestionsOnly,
 } from "./questionsOnly.js";
 import { mountQuestionNav } from "./questionNav.js";
+import {
+  planReaskComposerFill,
+  readMessageComposerKind,
+  stampMessageComposerKind,
+} from "./reaskComposer.js";
 
 type SubagentToolRow = {
   parent_tool_call_id: string;
@@ -286,7 +302,7 @@ declare global {
       explainReadImage(workspace: string, sessionId: string, relativePath: string): Promise<string>;
       explainReadVideo(workspace: string, sessionId: string, relativePath: string): Promise<string>;
       onExplainEvent(cb: (e: any) => void): () => void;
-      respondPermission(requestId: string, decision: "allow" | "deny"): Promise<boolean>;
+      respondPermission(requestId: string, decision: "allow" | "allow_once" | "deny"): Promise<boolean>;
       answerAsk(requestId: string, text: string): Promise<boolean>;
       getHomeInfo(): Promise<{
         path: string;
@@ -561,7 +577,7 @@ let micListening = false;
 let micStream: MediaStream | null = null;
 let micAudioCtx: AudioContext | null = null;
 let micProcessor: ScriptProcessorNode | null = null;
-let micBaseText = "";
+const micDictation = createMicDictationState();
 let unsubAsr: Array<() => void> = [];
 /** Drafts belong to one page: the blank「新建会话」page, or one session. Not the global box. */
 const composerDrafts = new Map<string, ComposerDraft>();
@@ -1952,30 +1968,35 @@ function removeRunStatusMessage(msg: HTMLElement): void {
 }
 
 /** Paint or clear the short status to the right of the robot. Never leaves a blank bubble. */
+function generatingKindOf(msg: Element | null | undefined): "image" | "video" | "speech" | null {
+  if (!(msg instanceof HTMLElement)) return null;
+  if (msg.classList.contains("is-generating-image")) return "image";
+  if (msg.classList.contains("is-generating-video")) return "video";
+  if (msg.classList.contains("is-generating-speech")) return "speech";
+  return null;
+}
+
 function syncAssistantRunStatus(run: RunPaint, host = runTranscriptHost(run), ending = false): void {
   const hostMsg = run.streamingEl?.closest(".msg");
-  const placeholder = Boolean(
-    hostMsg?.classList.contains("is-generating-image") ||
-      hostMsg?.classList.contains("is-generating-video") ||
-      hostMsg?.classList.contains("is-generating-speech"),
-  );
+  const generating = generatingKindOf(hostMsg);
   const phase = assistantRunPhase({
     running: run.gate.isRunning && !ending,
     hasTools: run.toolStepNodes.size > 0,
     hasStreamText: Boolean(run.streamBuffer.trim()),
     stopping: run.stopRequested,
     asking: Boolean(run.pendingAsk),
-    placeholder,
+    placeholder: Boolean(generating),
+    generating,
   });
   const turn = runStatusTurn(run, host);
   const keep = run.streamingEl?.closest(".msg");
-  if (phase === "thinking" || phase === "tool") {
+  if (isAssistantWaitPhase(phase)) {
     let body = run.streamingEl;
-    if (!body || body.closest(".msg")?.classList.contains("is-generating-image")
-      || body.closest(".msg")?.classList.contains("is-generating-video")
-      || body.closest(".msg")?.classList.contains("is-generating-speech")) {
-      const existing = turn?.querySelector(`:scope > .msg.assistant.${MSG_RUN_STATUS_CLASS} > .msg-body`);
-      body = existing instanceof HTMLElement ? existing : null;
+    if (phase === "thinking" || phase === "tool") {
+      if (!body || generatingKindOf(body.closest(".msg"))) {
+        const existing = turn?.querySelector(`:scope > .msg.assistant.${MSG_RUN_STATUS_CLASS} > .msg-body`);
+        body = existing instanceof HTMLElement ? existing : null;
+      }
     }
     if (!body) return;
     paintMessageRunStatus(body, phase);
@@ -2248,26 +2269,14 @@ function updateChrome(): void {
     sendNoun: COMPOSER_SEND_NOUN[activeComposerKind],
   });
   btnNew.disabled = !hasWorkspace || creatingSession;
-  // Still disabled while stopping; only the fold/placeholder opens so it feels like wrapping up.
-  inputEl.disabled = creatingSession || (running && !asking && !wakeHere);
+  // A running turn uses readOnly so the box can be focused and opened; stopping still disables.
+  composerThinking = running && !asking && !wakeHere && !stopping;
+  inputEl.disabled = creatingSession || (running && !asking && !wakeHere && !composerThinking);
+  inputEl.readOnly = composerThinking;
   composerEl.classList.remove("is-locked");
   composerEl.classList.remove("has-draft");
   composerLockNote.hidden = true;
-  // Folded while the agent works; open again for ask_user, wake input, idle — and while stopping (收尾).
-  composerThinking = running && !asking && !wakeHere && !stopping;
   composerEl.classList.toggle("is-thinking", composerThinking);
-  if (composerThinking) {
-    thinkingHint.show(thinkingLabel(run?.liveStatus));
-    if (statusIsRun && !statusEl.hidden) {
-      statusEl.hidden = true;
-      syncFloatPad();
-    }
-  } else {
-    thinkingHint.hide();
-    inputEl.placeholder = asking
-      ? "回答上面的问题… Enter 发送，Shift+Enter 换行"
-      : COMPOSER_PLACEHOLDER[activeComposerKind];
-  }
   if (run) syncAssistantRunStatus(run);
   if (running && run?.liveStatus && !stopping) {
     setStatus(run.liveStatus, true, "run");
@@ -2283,6 +2292,24 @@ function updateChrome(): void {
   syncTaskChrome();
   explainApi?.sync(currentSessionId, viewWorkspace ?? activeWorkspace);
   composerCollapse?.refresh();
+  syncThinkingHint(run);
+}
+
+function syncThinkingHint(run: ReturnType<typeof pageRun> = pageRun()): void {
+  if (composerThinking) {
+    thinkingHint.show(
+      thinkingComposerLabel(composerEl.classList.contains("is-collapsed"), run?.liveStatus),
+    );
+    if (statusIsRun && !statusEl.hidden) {
+      statusEl.hidden = true;
+      syncFloatPad();
+    }
+    return;
+  }
+  thinkingHint.hide();
+  inputEl.placeholder = Boolean(run?.pendingAsk)
+    ? "回答上面的问题… Enter 发送，Shift+Enter 换行"
+    : COMPOSER_PLACEHOLDER[activeComposerKind];
 }
 
 
@@ -2298,8 +2325,9 @@ function paintTaskPanel(): void {
 function syncTaskChrome(): void {
   const chat = !composerDock.hidden && !libraryOpen();
   const hasTasks = taskPanel.rows.length > 0 || taskPanel.unreadable.length > 0;
-  btnTasks.hidden = !chat || !hasTasks;
-  const open = chat && taskPanelOpen && hasTasks;
+  const showTasks = composerTasksButtonVisible(activeComposerKind, { chat, hasTasks });
+  btnTasks.hidden = !showTasks;
+  const open = showTasks && taskPanelOpen;
   taskPanelEl.hidden = !open;
   btnTasks.setAttribute("aria-expanded", open ? "true" : "false");
   const allComplete =
@@ -2384,7 +2412,7 @@ function forgetComposer(workspace: string | null, sessionId: string | null): voi
 }
 
 function syncImageRemoveLock(): void {
-  const locked = inputEl.disabled;
+  const locked = inputEl.disabled || inputEl.readOnly;
   composerImages.querySelectorAll("button").forEach((node) => {
     if (node instanceof HTMLButtonElement) node.disabled = locked;
   });
@@ -2492,14 +2520,13 @@ function syncEmptyState(): void {
 }
 
 function clearPermissionDock(): void {
-  permissionDock.innerHTML = "";
-  permissionDock.hidden = true;
   const run = pageRun();
-  if (run) {
-    run.pendingAsk = null;
-    run.prompt = null;
+  if (run) dismissLivePrompt(run);
+  else {
+    permissionDock.innerHTML = "";
+    permissionDock.hidden = true;
+    syncTaskbarAttention();
   }
-  syncTaskbarAttention();
   updateChrome();
 }
 
@@ -2970,8 +2997,10 @@ async function refreshSessions(): Promise<void> {
         s.session_id === currentSessionId && sameWorkspace(workspace, viewWorkspace);
       if (viewingThis) li.classList.add("active");
       const live = sessionRun(workspace, s.session_id);
-      const executing = sessionStillHeld(live);
-      const waiting = Boolean(live?.prompt);
+      const mark = sessionSidebarMark({
+        waiting: Boolean(live?.prompt),
+        executing: sessionStillHeld(live),
+      });
 
       const label = document.createElement("button");
       label.type = "button";
@@ -3117,8 +3146,8 @@ async function refreshSessions(): Promise<void> {
 
       pop.append(btnRename, btnDel);
       menu.append(btnMore, pop);
-      if (waiting) li.append(sessionSpinner(true));
-      else if (executing) li.append(sessionSpinner());
+      if (mark === "waiting") li.append(sessionSpinner(true));
+      else if (mark === "running") li.append(sessionSpinner());
       li.append(label, menu);
       listEl.appendChild(li);
     }
@@ -3534,6 +3563,12 @@ function paintComposerKindTabs(): void {
     btn.setAttribute("aria-selected", on ? "true" : "false");
   }
   composerEl.dataset.kind = activeComposerKind;
+  paintComposerToolbarVisibility(activeComposerKind, {
+    image: btnImage,
+    video: btnVideo,
+    audio: btnAudio,
+    mic: btnMic,
+  });
   composerMediaCaps(); // refresh caps usage via side effect callers
   syncComposerVideoChip();
   syncComposerImageChip();
@@ -4015,7 +4050,7 @@ function renderPendingImages(): void {
     remove.textContent = "×";
     remove.setAttribute("aria-label", "移除图片");
     remove.onclick = () => {
-      if (inputEl.disabled) return;
+      if (inputEl.disabled || inputEl.readOnly) return;
       URL.revokeObjectURL(image.previewUrl);
       pendingImages.splice(index, 1);
       renderPendingImages();
@@ -4037,7 +4072,7 @@ function renderPendingImages(): void {
     remove.textContent = "×";
     remove.setAttribute("aria-label", "移除视频");
     remove.onclick = () => {
-      if (inputEl.disabled) return;
+      if (inputEl.disabled || inputEl.readOnly) return;
       URL.revokeObjectURL(video.previewUrl);
       pendingVideos.splice(index, 1);
       renderPendingImages();
@@ -4059,7 +4094,7 @@ function renderPendingImages(): void {
     remove.textContent = "×";
     remove.setAttribute("aria-label", "移除音频");
     remove.onclick = () => {
-      if (inputEl.disabled) return;
+      if (inputEl.disabled || inputEl.readOnly) return;
       URL.revokeObjectURL(audio.previewUrl);
       pendingAudios.splice(index, 1);
       renderPendingImages();
@@ -4260,6 +4295,9 @@ async function stopMicDictation(): Promise<void> {
   } catch {
     /* ignore */
   }
+  if (shouldClearDictationStatus(statusEl.textContent ?? "")) {
+    setStatus("", false);
+  }
   updateChrome();
 }
 
@@ -4286,17 +4324,15 @@ async function startMicDictation(): Promise<void> {
     const source = ctx.createMediaStreamSource(micStream);
     const processor = ctx.createScriptProcessor(4096, 1, 1);
     micProcessor = processor;
-    micBaseText = inputEl.value;
-    if (micBaseText && !/\s$/.test(micBaseText)) micBaseText += " ";
+    beginMicDictation(micDictation);
     unsubAsr = [
       window.agent.onAsrPartial((text) => {
-        inputEl.value = micBaseText + text;
+        inputEl.value = applyMicAsrTranscript(micDictation, text);
         rememberComposer();
         updateChrome();
       }),
       window.agent.onAsrFinal((text) => {
-        micBaseText = (micBaseText + text).replace(/\s+$/, "") + " ";
-        inputEl.value = micBaseText;
+        inputEl.value = applyMicAsrTranscript(micDictation, text);
         rememberComposer();
         updateChrome();
       }),
@@ -4316,7 +4352,7 @@ async function startMicDictation(): Promise<void> {
     source.connect(processor);
     processor.connect(ctx.destination);
     micListening = true;
-    setStatus("正在听写…", true);
+    setStatus(MIC_DICTATION_STATUS, true);
     updateChrome();
   } catch (err) {
     await stopMicDictation();
@@ -4499,7 +4535,17 @@ function ensureReask(
   const host = body.parentElement ?? body.closest(".msg");
   if (host?.querySelector(".reask")) return;
   appendReaskButton(body, () => {
-    void reask(text, images, picturesMissing, videos, videosMissing, audios, audiosMissing);
+    const host = body.parentElement ?? body.closest(".msg");
+    void reask(
+      text,
+      images,
+      picturesMissing,
+      videos,
+      videosMissing,
+      audios,
+      audiosMissing,
+      readMessageComposerKind(host),
+    );
   });
 }
 
@@ -4517,6 +4563,8 @@ function appendUserQuestion(
     ...(messageId ? { messageId } : {}),
     at: new Date().toISOString(),
   });
+  const host = body.parentElement ?? body.closest(".msg");
+  if (host instanceof HTMLElement) stampMessageComposerKind(host, activeComposerKind);
   expandTurnForQuestion(messagesEl, body);
   return body;
 }
@@ -4529,72 +4577,77 @@ async function reask(
   videosMissing = false,
   audios: ReusedAudio[] = [],
   audiosMissing = false,
+  composerKind: ReturnType<typeof readMessageComposerKind> = null,
 ): Promise<void> {
   const trimmed = text.trim();
-  if (picturesMissing) {
-    showChatError(new Error("原来的图片不在记录里，没有重新发送"));
+  if (
+    !trimmed &&
+    images.length === 0 &&
+    videos.length === 0 &&
+    audios.length === 0 &&
+    !picturesMissing &&
+    !videosMissing &&
+    !audiosMissing
+  ) {
     return;
   }
-  if (videosMissing) {
-    showChatError(new Error("原来的视频不在记录里，没有重新发送"));
-    return;
-  }
-  if (audiosMissing) {
-    showChatError(new Error("原来的音频不在记录里，没有重新发送"));
-    return;
-  }
-  if (!trimmed && images.length === 0 && videos.length === 0 && audios.length === 0) return;
+  if (creatingSession) return;
   const run = pageRun();
-  if (creatingSession || run?.gate.isRunning || run?.pendingAsk) {
-    setStatus("请先停止当前任务再重新问", true);
+  if (run?.pendingAsk) {
+    setStatus("请先回答当前问题再重新问", true);
     return;
   }
-  if (trimmed && !(await acceptSkillTokens(trimmed))) return;
+  const warnings: string[] = [];
   const workspace = viewWorkspace ?? activeWorkspace;
-  if (!workspace) return;
-  const sessionId = await ensureSession();
-  if (!sessionId) return;
-  const preview = await imageDataUrls(workspace, sessionId, images);
-  const videoPreview = await videoDataUrls(workspace, sessionId, videos);
-  const audioPreview = await audioDataUrls(workspace, sessionId, audios);
-  if (messagesEl.querySelector(".empty-state")) messagesEl.innerHTML = "";
-  followTail = true;
-  releasedRuns.delete(runKeyOf(workspace, sessionId));
-  const next = ensureRun(workspace, sessionId);
-  drawing = next;
-  try {
-    appendUserQuestion(trimmed, preview, undefined, videoPreview, audioPreview);
-    resetStreamTarget(appendMessage(messagesEl, "assistant", ""), next);
-    if (next.streamingEl) paintMessageRunStatus(next.streamingEl, "thinking");
-    clearOpenTools(next);
-    next.generatedImages = undefined;
-    next.generatedVideos = undefined;
-    next.generatedAudios = undefined;
-    next.generatedMessageId = undefined;
-    next.generatedFill = undefined;
-    next.liveStatus = "运行中…";
-    next.gate = beginRun(sessionId);
-    next.wakeAcceptsInput = false;
-    next.stopRequested = false;
-  } finally {
-    drawing = null;
+  const sessionId = currentSessionId;
+  let imageUrls: string[] = [];
+  let videoUrls: string[] = [];
+  let audioUrls: string[] = [];
+  if (sessionId && (images.length || videos.length || audios.length)) {
+    imageUrls = (await imageDataUrls(workspace, sessionId, images)).map((row) => mediaSrcOf(row));
+    videoUrls = (await videoDataUrls(workspace, sessionId, videos)).map((row) => mediaSrcOf(row));
+    audioUrls = await audioDataUrls(workspace, sessionId, audios);
+  } else if (images.length || videos.length || audios.length) {
+    warnings.push("当前没有会话，附件没法读出来");
   }
+  if (composerKind && composerKind !== activeComposerKind) {
+    try {
+      await setActiveComposerKind(composerKind);
+    } catch (err) {
+      showStatusError(err);
+    }
+  }
+  const plan = planReaskComposerFill(
+    {
+      text: trimmed,
+      imageUrls,
+      videoUrls,
+      audioUrls,
+      expectedImages: images.length,
+      expectedVideos: videos.length,
+      expectedAudios: audios.length,
+      picturesMissing,
+      videosMissing,
+      audiosMissing,
+      composerKind,
+    },
+    composerMediaCaps(),
+  );
+  warnings.push(...plan.warnings);
+  for (const image of pendingImages) URL.revokeObjectURL(image.previewUrl);
+  for (const video of pendingVideos) URL.revokeObjectURL(video.previewUrl);
+  for (const audio of pendingAudios) URL.revokeObjectURL(audio.previewUrl);
+  inputEl.value = plan.text;
+  pendingImages = plan.images;
+  pendingVideos = plan.videos;
+  pendingAudios = plan.audios;
+  renderPendingImages();
+  rememberComposer();
   updateChrome();
-  void refreshSessions();
-  try {
-    await window.agent.replay(sessionId, trimmed, images, videos, workspace, audios);
-  } catch (err) {
-    next.gate = idleGate();
-    dropRun(workspace, sessionId);
-    removeLastTranscriptNodes(messagesEl, 2);
-    if (!messagesEl.querySelector(".msg")) renderEmptyState(messagesEl, "idle");
-    const workspaceGone = isWorkspaceRegistryFailure(err);
-    if (isPreflightSendFailure(err)) showPreflightHint(err);
-    else if (workspaceGone) showWorkspaceHint(err);
-    else showChatError(err);
-    updateChrome();
-    if (!workspaceGone) void refreshSessions();
-  }
+  if (warnings.length) setStatus(warnings.join("；"), true);
+  else setStatus("", false);
+  if (!inputEl.disabled) inputEl.focus();
+  composerCollapse?.refresh();
 }
 
 async function bindReaskAfterCancel(run: RunPaint, body: HTMLElement): Promise<void> {
@@ -4793,11 +4846,35 @@ function requestStop(): void {
   })();
 }
 
-btnTasks.onclick = () => {
+function toggleTaskPanel(): void {
   if (btnTasks.hidden) return;
   taskPanelOpen = !taskPanelOpen;
   if (taskPanelOpen) paintTaskPanel();
   syncTaskChrome();
+}
+
+// Toggle on pointerdown so a folded composer can grow in the same press
+// without moving the button out from under the click (which would leave
+// the task list closed). A following click from this pointer is ignored;
+// a keyboard click still goes through onclick.
+btnTasks.addEventListener("pointerdown", (ev) => {
+  if (btnTasks.hidden || ev.button !== 0) return;
+  toggleTaskPanel();
+  const suppress = (clickEv: Event): void => {
+    clickEv.stopImmediatePropagation();
+    btnTasks.removeEventListener("click", suppress, true);
+  };
+  btnTasks.addEventListener("click", suppress, true);
+  const clear = (): void => {
+    window.setTimeout(() => btnTasks.removeEventListener("click", suppress, true), 0);
+    document.removeEventListener("pointerup", clear, true);
+    document.removeEventListener("pointercancel", clear, true);
+  };
+  document.addEventListener("pointerup", clear, true);
+  document.addEventListener("pointercancel", clear, true);
+});
+btnTasks.onclick = () => {
+  toggleTaskPanel();
 };
 
 taskPanelEl.addEventListener("click", (ev) => {
@@ -4811,8 +4888,13 @@ taskPanelEl.addEventListener("click", (ev) => {
     return;
   }
   if (!target.closest(".task-panel-close")) return;
+  ev.preventDefault();
   taskPanelOpen = false;
   syncTaskChrome();
+  // Keep the composer open after the list closes; do not treat the close
+  // click as "clicked outside".
+  inputEl.focus();
+  composerCollapse?.refresh();
 });
 
 btnSend.onclick = () => {
@@ -4842,6 +4924,7 @@ inputEl.addEventListener("keydown", (ev) => {
   if (onSkillMenuKey(ev)) return;
   if (ev.key === "Enter" && !ev.shiftKey) {
     ev.preventDefault();
+    if (inputEl.readOnly || inputEl.disabled) return;
     void sendMessage();
   }
 });
@@ -5218,17 +5301,23 @@ function promptOnScreen(run: RunPaint): boolean {
   return run.sessionId === currentSessionId && sameWorkspace(run.workspace, viewWorkspace);
 }
 
+/** Drop an answered or stale prompt and refresh the sidebar mark. */
+function dismissLivePrompt(run: RunPaint): void {
+  if (!run.prompt && !run.pendingAsk) return;
+  run.prompt = null;
+  run.pendingAsk = null;
+  if (promptOnScreen(run)) {
+    permissionDock.innerHTML = "";
+    permissionDock.hidden = true;
+  }
+  syncTaskbarAttention();
+  void refreshSessions();
+}
+
 /** The card is gone once the user answers. A later visit must not draw that same request again. */
 function clearAnsweredPermission(run: RunPaint): void {
   if (run.prompt?.kind !== "permission") return;
-  run.prompt = null;
-  if (!promptOnScreen(run)) {
-    syncTaskbarAttention();
-    return;
-  }
-  permissionDock.innerHTML = "";
-  permissionDock.hidden = true;
-  syncTaskbarAttention();
+  dismissLivePrompt(run);
 }
 
 function paintPrompt(run: RunPaint): void {
@@ -5254,6 +5343,11 @@ function paintPrompt(run: RunPaint): void {
         clearAnsweredPermission(run);
         if (run.gate.isRunning) showRunStatus(PHASE_LABEL.tool, run);
         void window.agent.respondPermission(prompt.requestId, "allow");
+      },
+      onAllowOnce: () => {
+        clearAnsweredPermission(run);
+        if (run.gate.isRunning) showRunStatus(PHASE_LABEL.tool, run);
+        void window.agent.respondPermission(prompt.requestId, "allow_once");
       },
       onDeny: () => {
         clearAnsweredPermission(run);
@@ -5345,7 +5439,10 @@ function showGeneratingImagePlaceholder(run: RunPaint, host: HTMLElement): void 
   const msg = run.streamingEl?.closest(".msg");
   msg?.classList.add("is-generating-image");
   msg?.classList.remove("is-generating-video", "is-generating-speech");
-  if (run.streamingEl) ensureMessageTime(run.streamingEl);
+  if (run.streamingEl) {
+    paintMessageRunStatus(run.streamingEl, "generating_image");
+    ensureMessageTime(run.streamingEl);
+  }
 }
 
 function showGeneratingVideoPlaceholder(run: RunPaint, host: HTMLElement): void {
@@ -5364,7 +5461,10 @@ function showGeneratingVideoPlaceholder(run: RunPaint, host: HTMLElement): void 
   const msg = run.streamingEl?.closest(".msg");
   msg?.classList.add("is-generating-video");
   msg?.classList.remove("is-generating-image", "is-generating-speech");
-  if (run.streamingEl) ensureMessageTime(run.streamingEl);
+  if (run.streamingEl) {
+    paintMessageRunStatus(run.streamingEl, "generating_video");
+    ensureMessageTime(run.streamingEl);
+  }
 }
 
 function showGeneratingSpeechPlaceholder(run: RunPaint, host: HTMLElement): void {
@@ -5383,7 +5483,10 @@ function showGeneratingSpeechPlaceholder(run: RunPaint, host: HTMLElement): void
   const msg = run.streamingEl?.closest(".msg");
   msg?.classList.add("is-generating-speech");
   msg?.classList.remove("is-generating-image", "is-generating-video");
-  if (run.streamingEl) ensureMessageTime(run.streamingEl);
+  if (run.streamingEl) {
+    paintMessageRunStatus(run.streamingEl, "generating_speech");
+    ensureMessageTime(run.streamingEl);
+  }
 }
 
 function discardImagePlaceholder(run: RunPaint): void {
@@ -5433,7 +5536,9 @@ function fillGeneratedImages(run: RunPaint, host: HTMLElement): Promise<void> {
         messageId,
         at: new Date().toISOString(),
       });
-      body.closest(".msg")?.classList.remove("is-generating-image", "is-generating-video", "is-generating-speech");
+      const filled = body.closest(".msg");
+      if (filled instanceof HTMLElement) clearMessageRunStatus(filled);
+      filled?.classList.remove("is-generating-image", "is-generating-video", "is-generating-speech");
     });
   })();
   return run.generatedFill;
@@ -5464,7 +5569,9 @@ function fillGeneratedVideos(run: RunPaint, host: HTMLElement): Promise<void> {
         messageId,
         at: new Date().toISOString(),
       });
-      body.closest(".msg")?.classList.remove("is-generating-image", "is-generating-video", "is-generating-speech");
+      const filled = body.closest(".msg");
+      if (filled instanceof HTMLElement) clearMessageRunStatus(filled);
+      filled?.classList.remove("is-generating-image", "is-generating-video", "is-generating-speech");
     });
   })();
   return run.generatedFill;
@@ -5495,7 +5602,9 @@ function fillGeneratedAudios(run: RunPaint, host: HTMLElement): Promise<void> {
         messageId,
         at: new Date().toISOString(),
       });
-      body.closest(".msg")?.classList.remove("is-generating-image", "is-generating-video", "is-generating-speech");
+      const filled = body.closest(".msg");
+      if (filled instanceof HTMLElement) clearMessageRunStatus(filled);
+      filled?.classList.remove("is-generating-image", "is-generating-video", "is-generating-speech");
     });
   })();
   return run.generatedFill;
@@ -5793,7 +5902,7 @@ window.agent.onEvent((e) => {
     run.gate = decision.next;
     if (!decision.paint && !decision.keep && !decision.stashFor) return;
     if (e.type === "status") {
-      if (e.phase !== "awaiting_permission") clearAnsweredPermission(run);
+      if (e.phase !== "awaiting_permission" && e.phase !== "awaiting_user") dismissLivePrompt(run);
       if (e.phase === "generating_image") {
         const host = onScreen ? messagesEl : ensureSessionView(runKeyOf(workspace, sessionId)).holder;
         showGeneratingImagePlaceholder(run, host);
@@ -5948,8 +6057,9 @@ composerCollapse = attachComposerCollapse({
     pendingImages.length > 0 ||
     pendingVideos.length > 0 ||
     pendingAudios.length > 0,
-  held: () =>
-    composerThinking || Boolean(pageRun()?.pendingAsk) || inputEl.disabled || composerEl.classList.contains("is-locked"),
+  held: () => Boolean(pageRun()?.pendingAsk) || inputEl.disabled || composerEl.classList.contains("is-locked"),
+  taskPanelOpen: () => taskPanelOpen && !taskPanelEl.hidden,
+  onRefresh: () => syncThinkingHint(),
 });
 document.addEventListener(
   "click",

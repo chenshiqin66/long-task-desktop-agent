@@ -9,10 +9,10 @@
 | 档 | 做法 |
 | --- | --- |
 | `read` | 直接执行 |
-| `write` | 发出 `permission_request`，界面弹出「需要确认才能执行」，卡片里列出要执行的命令或工具调用，按钮是「允许这一轮」「拒绝」「停止」 |
+| `write` | 发出 `permission_request`，界面弹出「需要确认才能执行」，卡片里列出要执行的命令或工具调用，按钮是「只允许一次」「允许这一轮」「拒绝」「停止」 |
 | `blocked` | 不执行，写一条错误工具结果 |
 
-允许一次，这一轮后面的写操作、命令、`run_skill_script` 和 `worker` 子代理都不再询问。MCP 调用不在这张通行证里，见 [MCP](mcp.md)。「一轮」指一次发送带起的整段模型循环；完成通知开出的续跑轮重新计。拒绝只否定这一次调用：写成一条 `Cancelled: user denied permission` 工具结果，模型可以换个做法继续。`blocked` 不受「允许这一轮」影响。`ask_user` 不经过许可门，它本身就是停下来等人。
+「只允许一次」只放行当前这一条写操作或命令，这一轮里后面再出现需要确认的，仍会再问。「允许这一轮」之后，这一轮后面的写操作、命令、`run_skill_script` 和 `worker` 子代理都不再询问。MCP 调用不在这张通行证里，见 [MCP](mcp.md)。「一轮」指一次发送带起的整段模型循环；完成通知开出的续跑轮重新计。拒绝只否定这一次调用：写成一条 `Cancelled: user denied permission` 工具结果，模型可以换个做法继续。`blocked` 不受「允许这一轮」或「只允许一次」影响。`ask_user` 不经过许可门，它本身就是停下来等人。
 
 ## 工具一览
 
@@ -102,7 +102,7 @@ Windows PowerShell 5.1 里 `curl` 是 `Invoke-WebRequest` 的别名，所以 `cu
 
 </details>
 
-**保守的代价。** 有些其实只读的命令也要确认，比如 `Get-ChildItem | Where-Object { $_.Length -gt 1MB }`（脚本块）、`(Get-Content a.txt).Length`（括号）、`ls {a,b}`（花括号展开）、带 `#` 片段的 URL，以及 `npm test` 这类不在白名单里的命令。「允许这一轮」把这份代价压在每轮一次点击里。
+**保守的代价。** 有些其实只读的命令也要确认，比如 `Get-ChildItem | Where-Object { $_.Length -gt 1MB }`（脚本块）、`(Get-Content a.txt).Length`（括号）、`ls {a,b}`（花括号展开）、带 `#` 片段的 URL，以及 `npm test` 这类不在白名单里的命令。「允许这一轮」可以把这份代价压在每轮一次点击里；点「只允许一次」则后面仍会再问。
 
 上面每一条规则都有对应的测试，在 `packages/core/tests/policy.test.ts`。白名单本身和这份文档的一致性由 `packages/core/tests/docs.test.ts` 检查。
 

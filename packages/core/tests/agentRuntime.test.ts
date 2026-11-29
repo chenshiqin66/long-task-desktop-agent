@@ -105,6 +105,10 @@ describe("AgentRuntime", () => {
     expect(prompt).toContain("without guessing");
     expect(prompt).toContain("what finished looks like");
     expect(prompt).toContain("From what you find, fix the bug");
+    expect(prompt).toContain("must go to explore");
+    expect(prompt).toContain("two or three times");
+    expect(prompt).not.toContain("Do not delegate understanding");
+    expect(prompt).not.toContain("Read a short file (a few hundred lines or less)");
     expect(prompt).toContain("Choosing the type is the tool limit");
     expect(prompt).toContain("8 tool rounds");
     expect(prompt).toContain("16 tool rounds");

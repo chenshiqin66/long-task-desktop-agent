@@ -136,6 +136,51 @@ describe("MCP pool", () => {
     expect(result.content).toContain("hi");
     await started.close();
   });
+
+  it("appends a new server and only updates the named one", async () => {
+    const pool = await makePool(fakeOpen);
+    await pool.add({
+      name: "amap",
+      label: "maps",
+      transport: "http",
+      url: "https://mcp.amap.com/mcp?key=old",
+    });
+    await pool.add({
+      name: "notes",
+      label: "notes",
+      transport: "http",
+      url: "https://example.com/mcp",
+    });
+    let snap = pool.snapshot();
+    expect(snap.servers.map((server) => server.name)).toEqual(["amap", "notes"]);
+    expect(snap.servers[0]?.label).toBe("maps");
+
+    await expect(
+      pool.add({ name: "amap", transport: "http", url: "https://mcp.amap.com/mcp?key=new" }),
+    ).rejects.toThrow(/已有 MCP server amap/);
+    snap = pool.snapshot();
+    expect(snap.servers).toHaveLength(2);
+    expect(snap.servers[0]?.label).toBe("maps");
+    expect(snap.servers[1]?.label).toBe("notes");
+    const afterClash = await readFile(poolPath(pool), "utf8");
+    expect(afterClash).toContain("key=old");
+    expect(afterClash).not.toContain("key=new");
+
+    await pool.update("notes", {
+      name: "notes",
+      label: "notes-v2",
+      transport: "http",
+      url: "https://example.com/v2/mcp",
+    });
+    snap = pool.snapshot();
+    expect(snap.servers).toHaveLength(2);
+    expect(snap.servers[0]?.label).toBe("maps");
+    expect(snap.servers[1]?.label).toBe("notes-v2");
+    expect(snap.servers[1]?.summary).toContain("v2");
+    const afterUpdate = await readFile(poolPath(pool), "utf8");
+    expect(afterUpdate).toContain("key=old");
+    expect(afterUpdate).toContain("example.com/v2/mcp");
+  });
 });
 
 describe("MCP permission does not arm the rest of the turn", () => {

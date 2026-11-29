@@ -7,6 +7,7 @@ import {
   type SkillCatalogEntry,
 } from "../skills/prompt.js";
 import { compressMessages, messageWireChars } from "./compress.js";
+import { buildOmittedResult } from "./elideSummary.js";
 import {
   SYNTHETIC_INTERRUPTED_TOOL,
   repairToolCallPairs,
@@ -321,26 +322,31 @@ function successfulWritePaths(messages: Message[]): Array<{ index: number; path:
 
 function resultNote(name: string, overwritten: boolean, isError: boolean): string {
   if (name === "powershell" || name === "bash") {
-    return isError ? "这次调用失败。不要为了看旧输出而重跑。" : "不要为了看旧输出而重跑。";
+    return isError ? "这次调用失败。不要为了看旧输出而重跑。" : "不要为了看旧输出而重跑。下面保留了命令和结尾结果。";
   }
   if (name === "web_search" || name === "keyword_search") {
-    if (isError) return "这次调用失败。需要时再搜索。";
-    if (name === "keyword_search" && overwritten) return "该路径之后被改过，要新内容再搜索。";
-    if (name === "keyword_search") return "原文仍在磁盘上，需要时再搜索。";
-    return "需要时再搜索。";
+    if (isError) return "这次调用失败。不要为了找回这次结果再搜同一查询。";
+    if (name === "keyword_search" && overwritten) {
+      return "该路径之后被改过。若需要看当前内容，派 explore，不要自己再搜或分段重读。";
+    }
+    if (name === "keyword_search") {
+      return "下面是查询与命中路径的摘要。若还需要更多细节，派 explore 去搜索，不要自己再搜同一范围。";
+    }
+    return "下面是查询与要点的摘要。不要为了找回这次结果再搜同一查询。";
   }
-  if (name === "memory_read") return isError ? "这次调用失败。需要时再调用。" : "需要时再调用。";
-  if (name.startsWith("mcp__")) return isError ? "这次调用失败。需要时再调用。" : "需要时再调用。";
-  if (isError) return "这次调用失败。需要时再读。";
-  return overwritten ? "该路径之后被改过，要新内容再读。" : "原文仍在磁盘上，需要时再读。";
+  if (name === "memory_read") {
+    return isError ? "这次调用失败。" : "下面是要点摘要。不要为了找回全文再读同一条。";
+  }
+  if (name.startsWith("mcp__")) {
+    return isError ? "这次调用失败。" : "下面是要点摘要。不要为了找回全文再调用同一工具。";
+  }
+  if (isError) return "这次调用失败。不要为了找回旧输出而再读。";
+  return overwritten
+    ? "该路径之后被改过。若需要看当前磁盘内容，派 explore，不要自己分段重读。"
+    : "下面是从原文抽出的要点，不是全文。若还需要更多细节，派 explore 去读，不要自己分段重读。";
 }
 
-function omittedResult(name: string, detail: string, chars: number, note: string): string {
-  const inside = detail ? `${detail}，${chars} 字` : `${chars} 字`;
-  return `此前 ${name} 的结果已省略（${inside}）。${note}`;
-}
-
-/** Outbound copy only. Tool bodies the model has already used become one stable line. */
+/** Outbound copy only. Tool bodies the model has already used become a short extract plus a length cap. */
 export function elideStaleToolResults(messages: Message[], keepCalls: ReadonlySet<string>): Message[] {
   const writes = successfulWritePaths(messages);
   return messages.map((message, index) => {
@@ -365,12 +371,14 @@ export function elideStaleToolResults(messages: Message[], keepCalls: ReadonlySe
               : path;
     return {
       ...message,
-      content: omittedResult(
-        message.name,
+      content: buildOmittedResult({
+        name: message.name,
         detail,
-        message.content.length,
-        resultNote(message.name, overwritten, message.is_error === true),
-      ),
+        chars: message.content.length,
+        content: message.content,
+        note: resultNote(message.name, overwritten, message.is_error === true),
+        args,
+      }),
     };
   });
 }

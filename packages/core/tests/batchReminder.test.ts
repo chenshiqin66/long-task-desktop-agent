@@ -104,7 +104,7 @@ describe("default system prompt", () => {
   it("tells the model to batch independent calls and to read slices with read_file", () => {
     const prompt = buildDefaultSystemPrompt(process.cwd());
     expect(prompt).toContain("Put calls that do not depend on each other in the same response.");
-    expect(prompt).toContain("Read a short file (a few hundred lines or less) in one read_file call");
-    expect(prompt).toContain("do not page through it from the top: find the lines with keyword_search");
+    expect(prompt).toContain("You may call read_file yourself only for a single already-known file that is truly short");
+    expect(prompt).toContain("do not page that file in slices");
   });
 });

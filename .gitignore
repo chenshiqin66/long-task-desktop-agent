@@ -14,6 +14,9 @@ dist/
 packages/core/pnpm-lock.yaml
 packages/core/pnpm-workspace.yaml
 
+# Local working notes — not for GitHub
+docs/context-and-tool-limits.md
+
 # Local tooling config and the standalone portfolio deliverable
 .qwen/
 agentintroduce/

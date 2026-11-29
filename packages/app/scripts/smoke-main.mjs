@@ -18,6 +18,7 @@ const scripts = [
   ["test-thinking-hint.mjs"],
   ["test-error-summary.mjs"],
   ["test-add-button.mjs"],
+  ["test-mcp-modal.mjs"],
   ["test-sticky-turns.mjs"],
   ["test-memory-view.mjs"],
   ["test-model-kind-label.mjs"],
@@ -37,6 +38,11 @@ const scripts = [
   ["test-store-tab-tooltips.mjs"],
   ["test-taskbar-attention.mjs"],
   ["test-taskbar-icon-win.mjs", "--experimental-test-module-mocks"],
+  ["test-mic-dictation.mjs"],
+  ["test-permission-card.mjs"],
+  ["test-reask-composer.mjs"],
+  ["test-explain-composer-fold.mjs"],
+  ["test-session-sidebar-mark.mjs"],
 ];
 for (const [script, ...flags] of scripts) {
   const gate = spawnSync(process.execPath, [...flags, join(root, "scripts", script)], {

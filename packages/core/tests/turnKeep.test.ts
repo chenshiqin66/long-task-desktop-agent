@@ -69,6 +69,9 @@ describe("current-turn tool results", () => {
     const contents = toolContents(out);
     expect(contents).not.toContain(big);
     expect(contents.join("\n")).toContain("此前 read_file 的结果已省略（old.ts，3000 字）");
+    expect(contents.join("\n")).toContain("派 explore");
+    expect(contents.join("\n")).not.toContain("需要时再读");
+    expect(contents.every((c) => c.length <= 600 || c === "short")).toBe(true);
   });
 
   it("the current turn's results are capped at half of contextCharLimit; the oldest go first", () => {
@@ -85,6 +88,7 @@ describe("current-turn tool results", () => {
     const out = assembleContext({ systemPrompt: "S", history, currentUser: current, contextCharLimit: 10_000 });
     const contents = toolContents(out);
     expect(contents.join("\n")).toContain("此前 read_file 的结果已省略（first.ts，3000 字）");
+    expect(contents.join("\n")).not.toContain("需要时再读");
     expect(contents).toContain("s".repeat(3000));
   });
 

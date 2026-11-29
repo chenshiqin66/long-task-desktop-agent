@@ -58,4 +58,19 @@ assert.match(css, /linear-gradient\(\s*to bottom/);
 assert.match(css, /\.msg\.assistant:has\(\.msg-collapse-toggle\) \+ \.msg-time/);
 assert.doesNotMatch(css, /mask-image:\s*linear-gradient\(to bottom, #000 calc\(100% - 0\.9em\)/);
 
+// The fold label sits in the body's transparent-to-white fade, not on a rounded bar.
+assert.match(css, /\.msg-collapse-toggle\s*\{[^}]*background:\s*transparent/);
+assert.match(css, /\.msg-collapse-toggle\s*\{[^}]*border:\s*none/);
+assert.match(css, /\.msg-collapse-toggle\s*\{[^}]*border-radius:\s*0/);
+assert.match(
+  css,
+  /\.msg\.assistant \.msg-body\.is-collapsed \+ \.msg-collapse-toggle\s*\{[^}]*position:\s*absolute/,
+);
+assert.doesNotMatch(css, /\.msg-collapse-toggle\s*\{[^}]*padding-box/);
+assert.doesNotMatch(css, /\.msg-collapse-toggle\s*\{[^}]*border-box/);
+assert.match(
+  css,
+  /\.msg-collapse-toggle\[aria-expanded="true"\]\s*\{[^}]*linear-gradient\(\s*to bottom,\s*transparent 0%/,
+);
+
 console.log("messageCollapse tests ok");

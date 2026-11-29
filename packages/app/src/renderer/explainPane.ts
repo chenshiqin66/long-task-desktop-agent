@@ -2,6 +2,7 @@ import { attachComposerModelSizing, fitComposerModelEmpty, fitComposerModelSelec
 import { paintExplainIcons } from "./explainIcons.js";
 import { attachComposerResize } from "./composerResize.js";
 import { attachComposerCollapse, type ComposerCollapse } from "./composerCollapse.js";
+import { explainComposerShouldCollapseAfterRun } from "./explainComposerFold.js";
 import { bindQuestionBubbleToggle, expandTurnForQuestion, questionsOnly, setQuestionsOnly } from "./questionsOnly.js";
 import { paintSendButton } from "./sendButton.js";
 import { createThinkingHint, thinkingLabel } from "./thinkingHint.js";
@@ -150,7 +151,7 @@ export function mountExplainPane(): ExplainPane {
   /**
    * This session's explain is running: the composer is folded and its placeholder carries the
    * phase ("思考中……"), so the run line above it stays hidden. There is no ask_user here, so it
-   * stays folded until the run ends.
+   * stays folded for the whole run, and stays folded when the run ends so it does not cover the answer.
    */
   let thinking = false;
   let statusIsRun = false;
@@ -317,13 +318,20 @@ export function mountExplainPane(): ExplainPane {
     const here = Boolean(current && runKey === current.sessionId);
     const elsewhere = Boolean(runKey) && !here;
     const blocked = !hasTextModel;
+    const wasThinking = thinking;
+    thinking = here;
+    // Blur before re-enabling: a disabled field that is turned back on can
+    // restore focus and spring the box open over the answer.
+    if (explainComposerShouldCollapseAfterRun(wasThinking, thinking)) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && composer.contains(active)) active.blur();
+    }
     input.disabled = here || elsewhere || blocked;
     imageBtn.disabled = true;
     videoBtn.disabled = true;
     lockNote.hidden = !elsewhere;
     lockNote.textContent = "另一个会话的解释正在进行";
     composer.classList.toggle("is-locked", elsewhere);
-    thinking = here;
     composer.classList.toggle("is-thinking", thinking);
     if (thinking) {
       thinkingHint.show(thinkingLabel(runPhase));
@@ -336,6 +344,9 @@ export function mountExplainPane(): ExplainPane {
     sendBtn.disabled = elsewhere || (blocked && !here) || (!here && empty);
     paintSendButton(sendBtn, here ? "stop" : "send");
     composerFold?.refresh();
+    if (explainComposerShouldCollapseAfterRun(wasThinking, thinking)) {
+      composerFold?.collapse();
+    }
     pad();
   }
 
