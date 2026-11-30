@@ -39,8 +39,8 @@ describe("current-turn tool results", () => {
   it("re-reading a file no longer loses the first read in the same turn", () => {
     // The loop from a real session: read A, read B, then the request that used to drop A.
     const big = "x".repeat(3000);
-    const a = call("c1", "read_file", { path: "registry.ts" });
-    const b = call("c2", "read_file", { path: "lib.ts" });
+    const a = call("c1", "read", { path: "registry.ts" });
+    const b = call("c2", "read", { path: "lib.ts" });
     const history: Message[] = [
       user("u1", "t1", "fix the verifier mapping"),
       assistant("a1", "t1", [a]),
@@ -50,13 +50,13 @@ describe("current-turn tool results", () => {
     const current = result("r2", "t1", b, "small");
     const out = assembleContext({ systemPrompt: "S", history, currentUser: current, budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 } });
     expect(toolContents(out)).toContain(big);
-    expect(toolContents(out).join("\n")).not.toContain("此前 read_file 的结果已省略");
+    expect(toolContents(out).join("\n")).not.toContain("此前 read 的结果已省略");
   });
 
   it("results from an earlier user turn are still shortened", () => {
     const big = "y".repeat(3000);
-    const old = call("c0", "read_file", { path: "old.ts" });
-    const now = call("c1", "read_file", { path: "now.ts" });
+    const old = call("c0", "read", { path: "old.ts" });
+    const now = call("c1", "read", { path: "now.ts" });
     const history: Message[] = [
       user("u0", "t0", "earlier question"),
       assistant("a0", "t0", [old]),
@@ -68,15 +68,15 @@ describe("current-turn tool results", () => {
     const out = assembleContext({ systemPrompt: "S", history, currentUser: current, budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 } });
     const contents = toolContents(out);
     expect(contents).not.toContain(big);
-    expect(contents.join("\n")).toContain("此前 read_file 的结果已省略（old.ts，3000 字）");
+    expect(contents.join("\n")).toContain("此前 read 的结果已省略（old.ts，3000 字）");
     expect(contents.join("\n")).toContain("派 explore");
     expect(contents.join("\n")).not.toContain("需要时再读");
     expect(contents.every((c) => c.length <= 600 || c === "short")).toBe(true);
   });
 
   it("the current turn's results are capped by the tool-result keep budget; the oldest go first", () => {
-    const first = call("c1", "read_file", { path: "first.ts" });
-    const second = call("c2", "read_file", { path: "second.ts" });
+    const first = call("c1", "read", { path: "first.ts" });
+    const second = call("c2", "read", { path: "second.ts" });
     const history: Message[] = [
       user("u1", "t1", "go"),
       assistant("a1", "t1", [first]),
@@ -92,14 +92,14 @@ describe("current-turn tool results", () => {
       budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 1_250 },
     });
     const contents = toolContents(out);
-    expect(contents.join("\n")).toContain("此前 read_file 的结果已省略（first.ts，3000 字）");
+    expect(contents.join("\n")).toContain("此前 read 的结果已省略（first.ts，3000 字）");
     expect(contents.join("\n")).not.toContain("需要时再读");
     expect(contents).toContain("s".repeat(3000));
   });
 
   it("the latest batch stays in full even when it alone is over the turn budget", () => {
-    const left = call("c1", "read_file", { path: "left.ts" });
-    const right = call("c2", "read_file", { path: "right.ts" });
+    const left = call("c1", "read", { path: "left.ts" });
+    const right = call("c2", "read", { path: "right.ts" });
     const history: Message[] = [
       user("u1", "t1", "go"),
       assistant("a1", "t1", [left, right]),
@@ -118,8 +118,8 @@ describe("current-turn tool results", () => {
   });
 
   it("currentTurnKeepIds returns only tool calls of the last user turn", () => {
-    const c1 = call("c1", "read_file", { path: "a" });
-    const c0 = call("c0", "read_file", { path: "b" });
+    const c1 = call("c1", "read", { path: "a" });
+    const c0 = call("c0", "read", { path: "b" });
     const messages: Message[] = [
       user("u0", "t0", "old"),
       assistant("a0", "t0", [c0]),

@@ -19,6 +19,7 @@ export interface ToolContext {
   signal?: AbortSignal;
   bashTimeoutMs: number;
   maxToolOutputChars: number;
+  /** Character budget for skill body rendering and skill file reads. The read tool must not use this field; it has its own 25k-token / 256KB / 2000-line caps. */
   maxReadChars: number;
   maxSearchResults: number;
   /** web_search endpoint. Empty means DeepSeek's default. Independent of the chat model. */

@@ -91,7 +91,7 @@ flowchart LR
    - 读出全部消息，按下一节的规则装成上下文，流式请求模型。文本增量以 `text` 事件推到界面。
    - 没有工具调用时，先排空完成通知。写出了回执就再请求一次模型，不结束这一轮；队列空了才发 `done`。
    - 有工具调用则 `steps` 加一。`maxSteps` 数的是「模型返回了一批工具调用」的次数，不是 HTTP 请求数。
-5. 一批工具调用里，第一个 `ask_user` 之前的所有 `subagent` 用 `Promise.all` 一起跑，其余工具按顺序执行，只有一个例外：相邻的只读调用（`read_file`、`list_dir`、`keyword_search`、`read_skill`、`web_search`、`memory_read`，以及判为只读的 `bash` / `powershell`）两个及以上时一起跑。它们的开始记录和结果落盘都按模型给出的顺序进行；遇到写入、阻断、`ask_user` 或 `subagent` 就断开。任务工具和 MCP 工具不并发。只读调用若和紧挨着的上一次调用完全相同（中间没有别的调用，用户轮之间也不延续），第二次起不执行，返回一句说明。普通工具先过 `classifyToolCall`，见 [工具与权限](tools-and-permissions.md)；`ask_user` 直接进入提问流程；`subagent` 由 runtime 自己判断：`worker` 要确认，`explore` 直接启动。
+5. 一批工具调用里，第一个 `ask_user` 之前的所有 `subagent` 用 `Promise.all` 一起跑，其余工具按顺序执行，只有一个例外：相邻的只读调用（`read`、`list`、`glob`、`grep`、`skill`、`web_search`、`memory_read`，以及判为只读的 `shell`）两个及以上时一起跑。它们的开始记录和结果落盘都按模型给出的顺序进行；遇到写入、阻断、`ask_user` 或 `subagent` 就断开。任务工具和 MCP 工具不并发。只读调用若和紧挨着的上一次调用完全相同（中间没有别的调用，用户轮之间也不延续），第二次起不执行，返回一句说明。普通工具先过 `classifyToolCall`，见 [工具与权限](tools-and-permissions.md)；`ask_user` 直接进入提问流程；`subagent` 由 runtime 自己判断：`worker` 要确认，`explore` 直接启动。
 6. 每次工具调用写一条 `tool_call` 事件，执行后追加 `role=tool` 的消息和 `tool_result` 事件，后者用 `request_id` 指回前者。这一批结果都写完，先排空完成通知，再回到第 4 步。
 7. 已经执行了 `maxSteps` 批之后，模型再返回的那一批不执行：每个调用写成合成结果 `Skipped: reached max tool steps (N)…`，再追加一条助手提示，然后 `done(max_steps)`。默认值 50 的意思是前 50 批照常执行，第 51 批被跳过。
 8. 满 3 个用户轮次（不算只有回执的续跑轮）、标题还是默认值时，取会话里前 10 条有正文的用户和助手消息、每条前 240 字，请求模型起一个标题，最多 12 个字，只起一次。用户手改过的标题不动。
@@ -133,10 +133,10 @@ flowchart LR
 
 | 步骤 | 规则 |
 | --- | --- |
-| 省略已落盘的写入 | 成功的 `write_file` / `str_replace` 参数超过 500 字时，只留路径和字数 |
-| 省略已经看过的失败写入 | 失败的 `write_file` / `str_replace` 参数超过 500 字时，下一次请求仍带全文，方便重试。模型已经回复过之后，再往后的请求只留路径、字数，并带 `succeeded: false` |
-| 省略早先读过的技能 | 之前用户轮次里 `read_skill` 的结果换成「此前读过技能 X 的正文。需要时再调用 read_skill。」同一用户轮次里，超出当前轮结果预算的 `read_skill` 全文也换成这一句 |
-| 省略已经用过的工具结果 | 最新一批的结果无条件保留。当前轮其余结果从新到旧累加 `messageTokenCost`，超过 `toolResultKeepTokens` 就停，更旧的按下面的规则省略。之前用户轮的 `read_file`、`memory_read`、`list_dir`、`keyword_search`、`web_search`、`powershell` / `bash`、`mcp__*` 正文超过 500 字的，换成一段不超过 600 字的摘要存根：工具名、路径或命令、原文字数，再加上从原文抽出的要点（标题或签名、命令结尾、搜索命中路径等）。提示改为若还需要更多细节就派 explore，不要自己分段重读；命令类仍写明不要为了看旧输出而重跑。`ask_user`、`task_*`、`subagent` 的结果不缩短 |
+| 省略已落盘的写入 | 成功的 `write` / `edit` 参数超过 500 字时，只留路径和字数 |
+| 省略已经看过的失败写入 | 失败的 `write` / `edit` 参数超过 500 字时，下一次请求仍带全文，方便重试。模型已经回复过之后，再往后的请求只留路径、字数，并带 `succeeded: false` |
+| 省略早先读过的技能 | 之前用户轮次里 `skill` 的结果换成「此前读过技能 X 的正文。需要时再调用 skill。」同一用户轮次里，超出当前轮结果预算的 `skill` 全文也换成这一句 |
+| 省略已经用过的工具结果 | 最新一批的结果无条件保留。当前轮其余结果从新到旧累加 `messageTokenCost`，超过 `toolResultKeepTokens` 就停，更旧的按下面的规则省略。之前用户轮的 `read`、`memory_read`、`list`、`grep`、`web_search`、`powershell` / `bash`、`mcp__*` 正文超过 500 字的，换成一段不超过 600 字的摘要存根：工具名、路径或命令、原文字数，再加上从原文抽出的要点（标题或签名、命令结尾、搜索命中路径等）。提示改为若还需要更多细节就派 explore，不要自己分段重读；命令类仍写明不要为了看旧输出而重跑。`ask_user`、`task_*`、`subagent` 的结果不缩短 |
 | token 上限 | 历史按 `historyTokenLimit` 丢弃：先整对丢掉最旧的工具往返（助手消息和对应的 tool 消息一起走），再整条丢掉更旧的消息。`tool_calls` 的参数也计入。最早的一条真实用户消息，以及受保护的消息（最新一批、当前轮预算内的结果），超预算也保持原文。不从正文中间切开。最后一条消息不参与这一步 |
 | 补齐 | 没有结果的工具调用补一条合成的 tool 消息，避免请求因调用和结果不成对而失败。补出来的消息不计入预算 |
 
@@ -144,16 +144,16 @@ flowchart LR
 
 1. 主动外置到 `.agent/sessions/<sessionId>/overflow/<turnId>/<requestId>/`，写 `manifest.md`、`transcript.txt`、大结果原文和当前消息；出站副本不再逐条发送，`system` 末尾加清单说明。
 2. 内容降级：最新一批之前的结果先换摘要，再把最新一批从大到小换摘要，最后换一行存根。
-3. 最小请求：历史全部外置，只保留 `read_file`、`keyword_search`、`list_dir`、`write_file`、`str_replace`，`activeOutputTokens` 降到 4000。
+3. 最小请求：历史全部外置，只保留 `read`、`grep`、`list`、`write`、`edit`，`activeOutputTokens` 降到 4000。
 4. 无工具请求：去掉工具 schema，只发最小 system、任务摘录和清单。
 
 仍放不下就停止，`done.reason = "context_limit_exceeded"`，并指出最大的固定部分。`llm_request` 记录 `approx_tokens`、`raw_request_tokens`、`calibration_factor`、`input_token_limit`、`context_target_tokens`、`degrade_level` 和估算分解。
 
 收到 `usage` 后累计本轮 token；达到 `turnTokenLimit` 的 75% 提醒一次，达到上限且响应里还有工具调用时不执行这批调用，`done.reason = "turn_token_limit"`。端点不返回 usage 时用估算值。发送前按 `本轮已用 + 本次估算 + activeOutputTokens` 预留，避免已经超过上限还继续发送。
 
-父会话另有读取护栏：本轮台账记录 `read_file` 每个路径是全文、区间、摘要、外置、已改写或没读过。已摘要或已外置的路径再整文件读取会被拒绝，指向 explore 或小区间；区间读取另有次数和字符上限；同一路径第 3 次尝试提醒，第 5 次以 `done.reason = "read_thrash"` 停止本轮。子代理、解释侧栏、`keyword_search`、`list_dir` 和 `read_skill` 不接护栏。
+父会话另有读取护栏：本轮台账记录 `read` 每个路径是全文、区间、摘要、外置、已改写或没读过。已摘要或已外置的路径再整文件读取会被拒绝，指向 explore 或小区间；区间读取另有每路径每轮 50k token 上限；同一路径第 3 次尝试提醒，第 5 次以 `done.reason = "read_thrash"` 停止本轮。子代理、解释侧栏、`grep`、`glob`、`list` 和 `skill` 不接护栏。
 
-工具结果在执行时已经截过一次：`read_file` 和 `read_skill` 最多 `maxReadChars`（默认 5 万字），命令、搜索、列目录、网页搜索、MCP 和技能脚本最多 `maxToolOutputChars`（默认 2 万字）。子代理回给父会话的回执最多 6000 字。这些上限发生在写入会话之前，不是上表的丢弃。
+工具结果在执行时已经截过一次：`read` 最多 25,000 token、256KB、2000 行，不使用 `maxReadChars`；`skill` 读附件时最多 `maxReadChars`（默认 5 万字）；命令、搜索、列目录、网页搜索、MCP 和技能脚本最多 `maxToolOutputChars`（默认 2 万字）。子代理回给父会话的回执最多 6000 字。这些上限发生在写入会话之前，不是上表的丢弃。
 
 ## 事件流
 

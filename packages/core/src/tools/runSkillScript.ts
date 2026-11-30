@@ -21,7 +21,7 @@ export const runSkillScriptTool: Tool = {
   definition: {
     name: RUN_SKILL_SCRIPT_TOOL_NAME,
     description:
-      "Run one installed skill script. Pass the skill name, a path relative to that skill directory, and an args array of strings. The host runs python or node on that file with the workspace as the working directory. Do not pass a shell command. Do not use powershell or bash to read or run skill files.",
+      "Run one installed skill script. Pass the skill name, a path relative to that skill directory, and an args array of strings. The host runs python or node on that file with the workspace as the working directory. Do not pass a shell command. Do not use shell to read or run skill files.",
     parameters: {
       type: "object",
       properties: {

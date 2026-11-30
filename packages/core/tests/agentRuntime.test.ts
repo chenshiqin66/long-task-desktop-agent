@@ -33,7 +33,7 @@ async function* oneTool(step: number): AsyncIterable<LlmStreamChunk> {
     tool_call: {
       id: `call_${step}`,
       type: "function",
-      function: { name: SHELL_TOOL_NAME, arguments: JSON.stringify({ command: "echo hi" }) },
+      function: { name: SHELL_TOOL_NAME, arguments: JSON.stringify({ kind: process.platform === "win32" ? "powershell" : "bash", command: "echo hi" }) },
     },
   };
 }
@@ -506,7 +506,7 @@ describe("AgentRuntime", () => {
         {
           id: "call_orphan",
           type: "function",
-          function: { name: "write_file", arguments: "{}" },
+          function: { name: "write", arguments: "{}" },
         },
       ],
       created_at: new Date().toISOString(),

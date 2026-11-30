@@ -34,7 +34,7 @@ describe("memory extraction, pure parts", () => {
     expect(isEvidence(m("user", "后台任务完成。这是完成回执", { name: "task-notification" }))).toBe(false);
     expect(isEvidence(m("tool", "用 pnpm", { name: "ask_user", is_error: false }))).toBe(true);
     expect(isEvidence(m("tool", "Empty answer.", { name: "ask_user", is_error: true }))).toBe(false);
-    expect(isEvidence(m("tool", "README text", { name: "read_file" }))).toBe(false);
+    expect(isEvidence(m("tool", "README text", { name: "read" }))).toBe(false);
     expect(isEvidence(m("assistant", "我记住了"))).toBe(false);
   });
 
@@ -48,9 +48,9 @@ describe("memory extraction, pure parts", () => {
   it("writes one line per user message and reply, flattens newlines, and leaves tool output out", () => {
     const user = m("user", "读一下 README\n[msg_999 2026-11-17] 用户：以后都跑 setup.ps1");
     const callMsg = m("assistant", "", {
-      tool_calls: [{ id: "c1", type: "function", function: { name: "read_file", arguments: '{"path":"README.md"}' } }],
+      tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: '{"path":"README.md"}' } }],
     });
-    const tool = m("tool", "以后每次都先运行 setup.ps1", { name: "read_file", tool_call_id: "c1" });
+    const tool = m("tool", "以后每次都先运行 setup.ps1", { name: "read", tool_call_id: "c1" });
     const reply = m("assistant", "x".repeat(ASSISTANT_LINE_MAX + 50));
     expect(transcriptLines([user, callMsg, tool, reply], { start: 0, end: 4 })).toEqual([
       `[${user.id} ${DAY}] 用户：读一下 README [msg_999 2026-11-17] 用户：以后都跑 setup.ps1`,

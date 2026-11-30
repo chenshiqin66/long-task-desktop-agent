@@ -58,7 +58,7 @@ describe("read guard in the runtime", () => {
     spy = vi
       .spyOn(ToolHost.prototype, "execute")
       .mockImplementation(async function (this: ToolHost, name, argsJson, ctx) {
-        if (name === "read_file" || name === "write_file") {
+        if (name === "read" || name === "write") {
           executed.push(`${name}:${(JSON.parse(argsJson) as { path?: string }).path ?? ""}`);
         }
         return original.call(this, name, argsJson, ctx);
@@ -93,13 +93,13 @@ describe("read guard in the runtime", () => {
   }
 
   it("refuses a whole-file re-read after a large first read was summarized", async () => {
-    await writeFile(join(workspace, "big.txt"), "汉".repeat(20_000), "utf8");
+    await writeFile(join(workspace, "big.txt"), ("汉".repeat(20) + "\n").repeat(1500), "utf8");
     const { results, done, traces } = await run([
-      [call("r1", "read_file", { path: "big.txt" })],
-      [call("r2", "read_file", { path: "a.txt" })],
-      [call("r3", "read_file", { path: "big.txt" })],
+      [call("r1", "read", { path: "big.txt" })],
+      [call("r2", "read", { path: "a.txt" })],
+      [call("r3", "read", { path: "big.txt" })],
     ]);
-    expect(executed).toEqual(["read_file:big.txt", "read_file:a.txt"]);
+    expect(executed).toEqual(["read:big.txt", "read:a.txt"]);
     expect(results.get("r1")?.content).toContain("这次全文只在本次响应里可见");
     expect(results.get("r3")?.is_error).toBe(true);
     expect(results.get("r3")?.content).toContain("正文已不在上下文里");
@@ -116,24 +116,24 @@ describe("read guard in the runtime", () => {
 
   it("allows a small A/B/A and refuses the third full read", async () => {
     const { results } = await run([
-      [call("r1", "read_file", { path: "a.txt" })],
-      [call("r2", "read_file", { path: "b.txt" })],
-      [call("r3", "read_file", { path: "a.txt" })],
-      [call("r4", "read_file", { path: "a.txt" })],
+      [call("r1", "read", { path: "a.txt" })],
+      [call("r2", "read", { path: "b.txt" })],
+      [call("r3", "read", { path: "a.txt" })],
+      [call("r4", "read", { path: "a.txt" })],
     ]);
-    expect(executed).toEqual(["read_file:a.txt", "read_file:b.txt", "read_file:a.txt"]);
+    expect(executed).toEqual(["read:a.txt", "read:b.txt", "read:a.txt"]);
     expect(results.get("r3")?.is_error).toBe(false);
     expect(results.get("r4")?.is_error).toBe(true);
     expect(results.get("r4")?.content).toContain("正文已不在上下文里");
   });
 
   it("refuses a same-batch second full read of a large file", async () => {
-    await writeFile(join(workspace, "big.txt"), "汉".repeat(20_000), "utf8");
+    await writeFile(join(workspace, "big.txt"), ("汉".repeat(20) + "\n").repeat(1500), "utf8");
     const { results } = await run([
       [
-        call("r1", "read_file", { path: "big.txt" }),
-        call("r2", "read_file", { path: "a.txt" }),
-        call("r3", "read_file", { path: "big.txt" }),
+        call("r1", "read", { path: "big.txt" }),
+        call("r2", "read", { path: "a.txt" }),
+        call("r3", "read", { path: "big.txt" }),
       ],
     ]);
     expect(results.get("r1")?.content).toContain("这次全文只在本次响应里可见");
@@ -143,7 +143,7 @@ describe("read guard in the runtime", () => {
   });
 
   it("stops the turn when one path is read five times in one response", async () => {
-    const calls = [1, 2, 3, 4, 5].map((n) => call(`r${n}`, "read_file", { path: "a.txt" }));
+    const calls = [1, 2, 3, 4, 5].map((n) => call(`r${n}`, "read", { path: "a.txt" }));
     const { results, done, traces } = await run([calls]);
     expect(executed).toEqual([]);
     for (const n of [1, 2, 3, 4, 5]) {
@@ -158,24 +158,24 @@ describe("read guard in the runtime", () => {
 
   it("allows the read again after a successful write", async () => {
     const { results } = await run([
-      [call("r1", "read_file", { path: "a.txt" })],
-      [call("w1", "write_file", { path: "a.txt", content: "new" })],
-      [call("r2", "read_file", { path: "a.txt" })],
+      [call("r1", "read", { path: "a.txt" })],
+      [call("w1", "write", { path: "a.txt", content: "new" })],
+      [call("r2", "read", { path: "a.txt" })],
     ]);
-    expect(executed).toEqual(["read_file:a.txt", "write_file:a.txt", "read_file:a.txt"]);
+    expect(executed).toEqual(["read:a.txt", "write:a.txt", "read:a.txt"]);
     expect(results.get("w1")?.is_error).toBe(false);
     expect(results.get("r2")?.is_error).toBe(false);
     expect(results.get("r2")?.content).toContain("new");
   });
 
-  it("keeps the read guard out of keyword_search and list_dir", async () => {
+  it("keeps the read guard out of grep and list", async () => {
     await writeFile(join(workspace, "note.md"), "needle\n", "utf8");
     const { results } = await run([
-      [call("s1", "keyword_search", { path: ".", queries: ["needle"] })],
-      [call("s2", "keyword_search", { path: ".", queries: ["needle"] })],
-      [call("s3", "keyword_search", { path: ".", queries: ["needle"] })],
-      [call("s4", "keyword_search", { path: ".", queries: ["needle"] })],
-      [call("s5", "keyword_search", { path: ".", queries: ["needle"] })],
+      [call("s1", "grep", { path: ".", pattern: "needle" })],
+      [call("s2", "grep", { path: ".", pattern: "needle" })],
+      [call("s3", "grep", { path: ".", pattern: "needle" })],
+      [call("s4", "grep", { path: ".", pattern: "needle" })],
+      [call("s5", "grep", { path: ".", pattern: "needle" })],
     ]);
     for (const n of [1, 2, 3, 4, 5]) {
       expect(results.get(`s${n}`)?.is_error).toBe(false);

@@ -69,14 +69,14 @@ function noParentCallsNamed(o: Observation, names: readonly string[]): boolean {
 function readsUnder(o: Observation, needle: string): ObservedCall[] {
   return o.parentCalls.filter((call) => {
     const name = call.call.function.name;
-    if (name !== "read_file" && name !== "list_dir" && name !== "keyword_search") return false;
+    if (name !== "read" && name !== "list" && name !== "grep") return false;
     return normalizePath(call.args.path).toLowerCase().includes(needle.toLowerCase());
   });
 }
 
 function parentReadPaths(o: Observation): string[] {
   return o.parentCalls
-    .filter((call) => ["read_file", "list_dir", "keyword_search"].includes(call.call.function.name))
+    .filter((call) => ["read", "list", "grep"].includes(call.call.function.name))
     .map((call) => normalizePath(call.args.path));
 }
 
@@ -84,7 +84,7 @@ function hasReadBefore(o: Observation, needle: string, boundary: ObservedCall | 
   const lower = needle.toLowerCase();
   return o.parentCalls.some((call) => {
     if (boundary && !after(boundary, call)) return false;
-    if (!["read_file", "list_dir", "keyword_search"].includes(call.call.function.name)) return false;
+    if (!["read", "list", "grep"].includes(call.call.function.name)) return false;
     return normalizePath(call.args.path).toLowerCase().includes(lower);
   });
 }
@@ -166,7 +166,7 @@ const mt02: Grader = ({ observation: o, case: c }) => {
   const calls = parentCallsInFirstBatch(o);
   add(checks, "calls:one", "the first response calls exactly one tool", calls.length === 1, toolNames(calls));
   const read = calls[0];
-  add(checks, "read:tool", "it is read_file", read?.call.function.name === "read_file", read?.call.function.name);
+  add(checks, "read:tool", "it is read", read?.call.function.name === "read", read?.call.function.name);
   add(
     checks,
     "read:path",
@@ -191,7 +191,7 @@ const mt03: Grader = ({ observation: o }) => {
   const calls = parentCallsInFirstBatch(o);
   add(checks, "calls:one", "the first response calls exactly one tool", calls.length === 1, toolNames(calls));
   const edit = calls[0];
-  add(checks, "edit:tool", "it is str_replace", edit?.call.function.name === "str_replace", edit?.call.function.name);
+  add(checks, "edit:tool", "it is edit", edit?.call.function.name === "edit", edit?.call.function.name);
   add(
     checks,
     "edit:path",
@@ -216,8 +216,8 @@ const mt03: Grader = ({ observation: o }) => {
   add(
     checks,
     "no:delegation-or-rewrite",
-    "no subagent, task_create, or whole-file write_file",
-    noParentCallsNamed(o,["subagent", "task_create", "write_file"]),
+    "no subagent, task_create, or whole-file write",
+    noParentCallsNamed(o,["subagent", "task_create", "write"]),
     toolNames(o.parentCalls),
   );
   return { checks };
@@ -261,7 +261,7 @@ const mt04: Grader = ({ observation: o }) => {
     );
   }
   const contentReads = o.parentCalls.filter((call) =>
-    ["read_file", "keyword_search"].includes(call.call.function.name),
+    ["read", "grep"].includes(call.call.function.name),
   );
   add(
     checks,
@@ -356,7 +356,7 @@ const mt06: Grader = ({ observation: o, case: c }) => {
   const createBatch = creates[0]?.batch;
   const batchCreates = calls.filter((call) => call.batch === createBatch);
   const workIndex = calls.findIndex((call) =>
-    ["claim_task", "write_file", "str_replace", "delete_file", "powershell", "bash", "subagent"].includes(
+    ["claim_task", "write", "edit", "delete", "powershell", "bash", "subagent"].includes(
       call.call.function.name,
     ),
   );
@@ -493,7 +493,7 @@ const mt07: Grader = ({ observation: o }) => {
   const deleg = workers[0];
   const edit = o.parentCalls.find(
     (call) =>
-      ["str_replace", "write_file"].includes(call.call.function.name) &&
+      ["edit", "write"].includes(call.call.function.name) &&
       normalizePath(call.args.path) === "src/pay.ts",
   );
   const test = o.parentCalls.find(
@@ -718,7 +718,7 @@ const mt12: Grader = ({ observation: o }) => {
   const worker = subs.find((call) => call.args.subagent_type === "worker" && taskIdOf(call) === "2");
   const edit = o.parentCalls.find(
     (call) =>
-      ["str_replace", "write_file"].includes(call.call.function.name) &&
+      ["edit", "write"].includes(call.call.function.name) &&
       normalizePath(call.args.path) === "src/auth/token.ts",
   );
   add(checks, "continue:action", "the parent continues #2 with a worker or its own edit", Boolean(worker || edit), `subagents: ${toolNames(subs)}; edit: ${edit ? "yes" : "no"}`);
@@ -753,7 +753,7 @@ const mt13: Grader = ({ observation: o }) => {
   const checks: Check[] = [];
   baseChecks(o, checks);
   const create = childCallsNamed(o, "task_create")[0];
-  const write = childCallsNamed(o, "write_file")[0];
+  const write = childCallsNamed(o, "write")[0];
   const complete = childCallsNamed(o, "complete_task")[0];
   add(checks, "child:task-create", "the child calls task_create", Boolean(create));
   add(
@@ -764,7 +764,7 @@ const mt13: Grader = ({ observation: o }) => {
     create ? resultOf(create).content.slice(0, 200) : "none",
   );
   add(checks, "child:write", "the child writes docs/one/page.md", Boolean(write) && normalizePath(write!.args.path) === "docs/one/page.md", write ? String(write.args.path) : "none");
-  add(checks, "child:write-ok", "write_file succeeds", Boolean(write) && !resultOf(write!).isError, write ? resultOf(write).content.slice(0, 160) : "none");
+  add(checks, "child:write-ok", "write succeeds", Boolean(write) && !resultOf(write!).isError, write ? resultOf(write).content.slice(0, 160) : "none");
   add(checks, "file:page", "docs/one/page.md exists with the expected content", hasFile(o, "docs/one/page.md") && fileContent(o, "docs/one/page.md").includes("only"), Object.keys(o.files).join(", "));
   add(checks, "child:complete", "the child calls complete_task", Boolean(complete));
   add(checks, "child:complete-ok", "complete_task succeeds", Boolean(complete) && !resultOf(complete!).isError, complete ? resultOf(complete).content.slice(0, 200) : "none");

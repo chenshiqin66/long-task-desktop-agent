@@ -35,6 +35,10 @@ export const skillTool: Tool = {
       if (hasParentSegment(relative)) return { content: `路径超出技能目录：${relative}`, is_error: true };
     }
 
+    if (!relative && ctx.attachedSkillNames?.has(name)) {
+      return { content: "已在上下文中", is_error: false };
+    }
+
     const scoped = await resolveSkillScope(name, relative || undefined, ctx.skillsRoot);
     if ("error" in scoped) return { content: scoped.error, is_error: true };
 

@@ -1,6 +1,6 @@
 # 工具与权限
 
-模型能做的一切都经过工具：读写文件、跑命令、联网搜索、派子代理、问人。每次工具调用先由 `classifyToolCall`（`packages/core/src/tools/policy.ts`）分成 `read`、`write`、`blocked` 三档：`read` 直接执行，`write` 停下来等人点允许，`blocked` 不执行。文件类工具另有一道路径沙箱；shell 没有沙箱，只靠命令分级。
+模型能做的一切都经过工具：读写文件、跑命令、联网搜索、派子代理、问人。每次工具调用先由 `classifyToolCall`（`packages/core/src/tools/policy.ts`）分成 `read`、`write`、`blocked` 三档：`read` 直接执行，`write` 停下来等人点允许，`blocked` 不执行。文件类工具都走 PathPolicy；`shell` 的命令字符串不做路径沙箱，只靠命令分级和可写的 `cwd`。
 
 这份文档先讲分级和许可门，再列工具、路径沙箱和 shell 命令的分级规则，最后写这套机制挡不住什么。
 
@@ -16,22 +16,23 @@
 
 ## 工具一览
 
-内置 20 个工具，都在 `createBuiltinTools()`（`packages/core/src/tools/host.ts`）里注册。shell 工具的名字随平台变：Windows 上叫 `powershell`，启动 `powershell.exe`；其他系统叫 `bash`，用 `bash -lc`。
+内置 21 个工具，都在 `createBuiltinTools()`（`packages/core/src/tools/host.ts`）里注册。shell 工具的名字固定是 `shell`，必须同时给出 `kind` 和 `command`。Windows 上 `kind` 为 `powershell`，启动 `powershell.exe`；其他系统 `kind` 为 `bash`，用 `bash -lc`。
 
 | 工具 | 分级 | 要点 |
 | --- | --- | --- |
-| `read_file` | 自动 | 不带 `offset`/`limit` 时整个文件读进来，最多 `maxReadChars` 字（按行边界截断），多出的部分丢弃，截断处写明「读到第几行、共几行」，并让模型先用 `keyword_search` 找行号，再用 `offset`/`limit` 读那一段，不要从头翻页。带 `offset`（从 1 起）和可选 `limit` 时只读这一段，每行前带行号，末尾写明读到哪一行、共几行，不提示下一段；这一段被字数上限截断时才提示减少行数。`offset` 超出文件末尾会报错。小文件直接整读，不要加 `offset`/`limit`。同一轮里，和紧挨着的上一次调用完全相同的读取（中间没有别的调用）不再执行，只返回一句说明 |
-| `list_dir` | 自动 | 跳过名为 `node_modules`、`.git`、`.agent` 的子项 |
-| `keyword_search` | 自动 | 一次最多 8 个词，按字面、区分大小写；跳过大于 1,000,000 字节的文件；条数上限 `maxSearchResults` |
+| `glob` | 自动 | 按 glob 模式列出匹配路径。路径经 PathPolicy 解析，默认落在工作区；额外根默认只读 |
+| `grep` | 自动 | 按正则搜索，命中以 `path:line` 返回；可用 ripgrep 加速；跳过过大的文件；条数上限 `maxSearchResults` |
+| `read` | 自动 | 不带 `offset`/`limit` 时整个文件读进来。上限是 25,000 token、256KB、2000 行，三者先到为准，不使用 `maxReadChars`。多出的部分丢弃，截断处写明「读到第几行、共几行」，并让模型先用 `grep` 找行号，再用 `offset`/`limit` 读那一段，不要从头翻页。带 `offset`（从 1 起）和可选 `limit` 时只读这一段，每行前带行号，末尾写明读到哪一行、共几行，不提示下一段；这一段被上限截断时才提示减少行数。`offset` 超出文件末尾会报错。小文件直接整读，不要加 `offset`/`limit`。同一轮里，和紧挨着的上一次调用完全相同的读取（中间没有别的调用）不再执行，只返回一句说明 |
+| `list` | 自动 | 跳过名为 `node_modules`、`.git`、`.agent` 的子项 |
 | `web_search` | 自动 | 调 DeepSeek 搜索接口。地址和密钥取自「模型」页里的网搜模型，与当前对话模型无关；`count` 默认 8、最大 50；查询超过 128 字截断 |
-| `read_skill` | 自动 | 读已安装技能的正文或附件，见 [技能](skills.md) |
+| `skill` | 自动 | 读已安装技能的正文或附件，见 [技能](skills.md)。正文渲染和附件读取使用 `maxReadChars` |
 | `memory_read` | 自动 | 读记忆：不带 `name` 列出两个作用域的全部条目，带 `name` 返回那一条的全部字段和正文。主会话没有写记忆的工具，原因见 [主会话为什么不能写](memory.md#主会话为什么不能写)；子代理和解释侧栏没有这个工具 |
 | `task_create`、`task_list`、`task_get`、`task_update`、`task_delete`、`claim_task`、`complete_task` | 自动 | 只改本会话 `.agent` 里的任务清单，见 [子代理、任务清单与完成通知](subagents-and-tasks.md) |
 | `ask_user` | 不经许可门 | 问题最长 2000 字。选项最多 6 个、每个最长 200 字，每条都是用户可能给出的回答，不是模型自己的下一步。回答最长 8000 字，只作为工具结果，界面不画成用户气泡 |
-| `write_file`、`str_replace`、`delete_file` | 确认 | 结果文件最长 500,000 字；`write_file` 缺 `content` 时报错、不写任何文件，传空字符串才是建空文件；`str_replace` 要求唯一匹配，否则传 `replace_all`，`new_string` 按字面写入；`delete_file` 不删目录 |
+| `write`、`edit`、`delete` | 确认 | 结果文件最长 500,000 字；`write` 缺 `content` 时报错、不写任何文件，传空字符串才是建空文件；`edit` 要求唯一匹配，按字面替换，没有 `replace_all`；`delete` 不删目录 |
 | `run_skill_script` | 确认 | 只跑技能目录里的 `.py`、`.js`、`.mjs`、`.cjs`；参数是数组，最多 32 个、每个最长 2000 字，不经 shell |
 | `subagent` | explore 自动；worker 确认 | 派一个子代理，见 [子代理、任务清单与完成通知](subagents-and-tasks.md) |
-| `powershell` / `bash` | 看命令 | 命令最长 8000 字；超时 `bashTimeoutMs`；输出超过 `maxToolOutputChars` 时结束进程，返回带截断标记的输出，不算失败 |
+| `shell` | 看命令 | 必须带 `kind`（`powershell` 或 `bash`）和 `command`；命令最长 8000 字；超时 `bashTimeoutMs`；输出超过 `maxToolOutputChars` 时结束进程，返回带截断标记的输出，不算失败。`cwd` 经 PathPolicy 解析，必须落在可写根内。命令字符串不做路径沙箱 |
 
 未知工具按 `write` 分级；宿主找不到实现，返回错误结果。工具参数解析失败、工具内部抛错，都变成 `is_error` 的工具结果交还模型，不打断循环。子代理的工具表里没有 `subagent` 和 `ask_user`，调用它们也返回错误结果，循环继续。父会话仍由 runtime 接住这两个名字。
 
@@ -39,15 +40,15 @@ shell 命令的执行环境：Windows 上以 `powershell.exe -NoProfile -NonInte
 
 `web_search` 指向「模型」页里类型为「网搜」的那条模型，有几条时用标着「当前」的那一条。地址取这条的 Base URL：以 `/tools/search` 或 `/v1` 结尾就直接接上，否则补 `/v1/tools/search`；Base URL 留空则用 `https://api.deepseek.com`。密钥取这条的 API Key，Model 不参与请求，可以留空。搜索不看对话模型，也不会借用对话模型的地址和 key；没有可用的密钥时工具报错。没有网搜模型时，才读 `config.json` 里旧的 `searchBaseUrl` 和 `searchApiKey`。返回体只认 DeepSeek 的 JSON；对不上时这个工具报错。返回给模型的是编号的纯文本结果，工具说明要求模型用 `[n]` 标注来源。
 
-## 文件工具的路径沙箱
+## 文件工具的路径策略
 
-`read_file`、`list_dir`、`keyword_search`、`str_replace`、`delete_file` 先对目标路径取 `realpath`，再要求它落在工作区的 `realpath` 之内。符号链接指向工作区外，会被拒绝。
+`glob`、`grep`、`read`、`write`、`edit`、`list`、`delete` 都经 PathPolicy 解析路径。默认根是工作区；额外根默认只读。符号链接指向允许根之外，会被拒绝。
 
-`read_file`、`list_dir` 和 `keyword_search` 多一个口。带上技能名时，路径相对该技能。不带技能名、但路径是落在某一个已安装技能里的绝对路径时，先从这段绝对路径取出技能名和相对路径，再按这个技能的目录检查。真实路径必须留在这一个技能里。技能根目录、指向技能外的符号链接、另一段已经离开该技能的路径，都会被拒绝。`str_replace` 和 `delete_file` 没有这个口。
+`write` 的目标可能还不存在。它从目标的父目录往上找第一个存在的祖先，确认这个祖先在可写根内，再递归建目录。
 
-`write_file` 的目标可能还不存在。它从目标的父目录往上找第一个存在的祖先，确认这个祖先在工作区内，再递归建目录，建完对父目录再取一次 `realpath` 复核。
+写入类工具（`write`、`edit`、`delete`）还不能落进 `.agent`，会话状态只能经各自的工具修改。读不受这条限制。比较之前，路径先换成文件系统实际会碰到的那一条：已经存在的部分取 `realpath`，展开符号链接、目录联接、大小写和 8.3 短名，比较本身也不分大小写。所以 `.AGENT/…`、指向 `.agent` 的目录联接都进不去。子代理仍占着的 `output_dir` 锁按同样的方式比较（`packages/core/src/tools/writeScope.ts`）。Worker 的写入还必须落在它的 `writeRoot` 里。
 
-写入类工具（`write_file`、`str_replace`、`delete_file`）还不能落进 `.agent`，会话状态只能经各自的工具修改。读不受这条限制。比较之前，路径先换成文件系统实际会碰到的那一条：已经存在的部分取 `realpath`，展开符号链接、目录联接、大小写和 8.3 短名，比较本身也不分大小写。所以 `.AGENT/…`、指向 `.agent` 的目录联接都进不去。子代理仍占着的 `output_dir` 锁按同样的方式比较（`packages/core/src/tools/writeScope.ts`）。
+技能正文和附件由 `skill` 读取，走技能目录范围，而不是给 `read`、`list`、`grep` 另开一个技能参数。
 
 只有一项检查区分大小写：子代理自己的写入必须落在它的 `output_dir` 里。这是放行的一侧，在区分大小写的文件系统上忽略大小写会把范围放宽；拦截的一侧忽略大小写，最多是多拦。
 
@@ -112,7 +113,7 @@ Windows PowerShell 5.1 里 `curl` 是 `Invoke-WebRequest` 的别名，所以 `cu
 
 **它保证的：**
 
-- 文件工具读写不出工作区，写入类工具不碰 `.agent`；换大小写、走目录联接都绕不过去。`write_file` 的目标若已经是符号链接，写入前拒绝，不跟着链接写。硬链接认不出来，见 [后续改进](roadmap.md#后续改进)。
+- 文件工具读写不出工作区，写入类工具不碰 `.agent`；换大小写、走目录联接都绕不过去。`write` 的目标若已经是符号链接，写入前拒绝，不跟着链接写。硬链接认不出来，见 [后续改进](roadmap.md#后续改进)。
 - 自动执行的 shell 命令，在上面规则覆盖的范围内，不写文件、不执行别的程序。
 - 递归删除整个盘、根目录、用户目录或列出的系统目录，以及格式化或擦除磁盘，点过允许也不执行。`"$DIR/build"`、先 `cd` 再 `rm -rf *`、脚本里的删除，认不出，见上面第 1 步。
 - 配置里的 `apiKey` 不由 runtime 写进会话日志（`llm_request` 只记模型名、条数、字数、图片张数和 `context_id`）。
@@ -124,7 +125,7 @@ Windows PowerShell 5.1 里 `curl` 是 `Invoke-WebRequest` 的别名，所以 `cu
 - **PowerShell 的「读」不止于文件。** 经 provider，`Get-ChildItem env:` 能列出全部环境变量，`Get-Content env:OPENAI_API_KEY` 能读出单个变量，`Get-ChildItem HKCU:\` 能读注册表，这些都自动执行。shell 继承了应用进程的环境变量，所以放在环境变量里的密钥同样读得到。
 - **UNC 路径会连外部主机。** 在 Windows 上，读命令里的 `\\host\share` 会去连接那台主机，连接时可能把你的 NTLM 凭据哈希发过去。
 - **GET 请求自动放行，所以数据可以经 URL 带出去。** 模型读到的内容可以拼进 `curl https://…?q=…` 发出，不弹确认。网页内容里的提示注入可能诱导模型这样做。
-- **同一工作区的会话共用目录。** `read_file` 读得到 `.agent` 里其他会话的记录。
+- **同一工作区的会话共用目录。** `read` 读得到 `.agent` 里其他会话的记录。
 - **`.agent` 明文保存文件内容、命令输出和图片。** 代码不会替你把它加进 `.gitignore`。
 - **子代理的工具调用不经过分级和许可门**，只靠类型自带的工具子集和 `output_dir` 限制。`worker` 的启动本身要确认。
 - **git 会按本地配置运行程序。** `git status`、`diff`、`log`、`show` 可能按 `.git/config` 调用 pager、外部 diff 或 fsmonitor；而这一轮早先放行的写入，可能已经改过 `.git/config`。

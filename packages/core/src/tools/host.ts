@@ -82,10 +82,10 @@ export class ToolHost {
           : "subagent is not available in this agent. Do not delegate. State the result in your final reply.";
       return { content, is_error: true };
     }
-    if (process.platform === "win32" && name === "bash") {
+    if (process.platform === "win32" && (name === "bash" || name === "powershell")) {
       return {
         content:
-          "Unknown tool: bash. This agent runs on Windows. Call powershell with PowerShell syntax and Windows paths.",
+          `Unknown tool: ${name}. This agent runs on Windows. Call shell with kind powershell, using PowerShell syntax and Windows paths.`,
         is_error: true,
       };
     }

@@ -63,7 +63,7 @@ async function readOne(
   const rest = text.length - INSTRUCTION_CHAR_LIMIT;
   const note =
     scope === "project"
-      ? `正文在此截断。后面还有 ${rest} 字。需要后文时用 read_file 读 ${INSTRUCTION_FILE_NAME}。`
+      ? `正文在此截断。后面还有 ${rest} 字。需要后文时用 read 读 ${INSTRUCTION_FILE_NAME}。`
       : `正文在此截断。后面还有 ${rest} 字没有加载。`;
   return file({ kind: "truncated", chars: text.length }, `${text.slice(0, INSTRUCTION_CHAR_LIMIT)}\n\n${note}`);
 }

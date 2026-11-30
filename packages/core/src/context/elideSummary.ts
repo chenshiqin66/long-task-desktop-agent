@@ -25,10 +25,10 @@ export function summarizeToolBody(
   content: string,
   args?: Record<string, unknown>,
 ): string {
-  if (name === "grep") return summarizeSearch(content, args);
-  if (name === "shell") return summarizeShell(content, args);
+  if (name === "grep" || name === "keyword_search") return summarizeSearch(content, args);
+  if (name === "shell" || name === "powershell" || name === "bash") return summarizeShell(content, args);
   if (name === "web_search") return summarizeSearchQuery(content, args, "query");
-  if (name === "list") return summarizeListing(content, args);
+  if (name === "list" || name === "list_dir") return summarizeListing(content, args);
   if (name === "memory_read") return summarizePreview(content, "开头");
   return summarizeRead(content);
 }
@@ -156,6 +156,7 @@ function collectQueries(args?: Record<string, unknown>): string[] {
   };
   from(args.queries);
   from(args.query);
+  from(args.pattern);
   return found;
 }
 

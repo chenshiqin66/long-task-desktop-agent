@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { buildOmittedResult, OMITTED_RESULT_MAX, summarizeToolBody } from "../src/context/elideSummary.js";
 
 describe("elideSummary", () => {
-  it("extracts headings and function signatures from a read_file body", () => {
+  it("extracts headings and function signatures from a read body", () => {
     const content = [
       "# Deploy script",
       "",
@@ -14,13 +14,13 @@ describe("elideSummary", () => {
       "// Credential layout details here",
     ].join("\n");
     const stub = buildOmittedResult({
-      name: "read_file",
+      name: "read",
       detail: "docker/install.sh",
       chars: content.length,
       content,
       note: "下面是从原文抽出的要点，不是全文。若还需要更多细节，派 explore 去读，不要自己分段重读。",
     });
-    expect(stub.startsWith(`此前 read_file 的结果已省略（docker/install.sh，${content.length} 字）。`)).toBe(true);
+    expect(stub.startsWith(`此前 read 的结果已省略（docker/install.sh，${content.length} 字）。`)).toBe(true);
     expect(stub).toContain("# Deploy script");
     expect(stub).toContain("export function prepare()");
     expect(stub).toContain("function pull()");
@@ -29,13 +29,13 @@ describe("elideSummary", () => {
     expect(stub.length).toBeLessThanOrEqual(OMITTED_RESULT_MAX);
   });
 
-  it("keeps the keyword_search query and hit paths", () => {
+  it("keeps the grep query and hit paths", () => {
     const content = [
       "docker/install.sh:12:prepare",
       "docker/install.sh:40:prepare",
       "docker/lib/credential-install.sh:8:seal",
     ].join("\n");
-    const extract = summarizeToolBody("keyword_search", content, { path: "docker", queries: ["prepare", "seal"] });
+    const extract = summarizeToolBody("grep", content, { path: "docker", queries: ["prepare", "seal"] });
     expect(extract).toContain("查询：prepare、seal");
     expect(extract).toContain("docker/install.sh");
     expect(extract).toContain("docker/lib/credential-install.sh");
@@ -52,7 +52,7 @@ describe("elideSummary", () => {
   it("clamps a stub that would otherwise exceed the cap", () => {
     const content = Array.from({ length: 8 }, (_, i) => `export function name${i}VeryLongHelperSignatureWithExtraWords() { return ${i}; }`).join("\n");
     const stub = buildOmittedResult({
-      name: "read_file",
+      name: "read",
       detail: "huge.ts",
       chars: 20_000,
       content,
@@ -60,6 +60,6 @@ describe("elideSummary", () => {
     });
     expect(stub.length).toBe(OMITTED_RESULT_MAX);
     expect(stub.endsWith("…")).toBe(true);
-    expect(stub).toContain("此前 read_file 的结果已省略（huge.ts，20000 字）");
+    expect(stub).toContain("此前 read 的结果已省略（huge.ts，20000 字）");
   });
 });

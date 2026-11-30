@@ -47,11 +47,11 @@
   - 线索：[工具与权限](tools-and-permissions.md)「分级与许可门」；`packages/core/src/runtime/permission.ts`、`askGate.ts`、`tools/policy.ts`。
 
 - [ ] **10. shell 命令怎么被分级？路径沙箱的边界在哪？安全模型哪些是「已知不做」的？**
-  - 覆盖点：命令分级的判定输入；文件工具只能在工作区内、`write_file` 拒绝已存在的符号链接；写类工具不碰 `.agent`；硬链接仍是已知缺口。
-  - 线索：[工具与权限](tools-and-permissions.md)「Shell 命令怎么分级」「文件工具的路径沙箱」「安全模型与已知边界」；`packages/core/src/tools/fsSandbox.ts`、`bash.ts`、`dangerous.ts`。
+  - 覆盖点：命令分级的判定输入；文件工具都走 PathPolicy，只能在允许根内、`write` 拒绝已存在的符号链接；写类工具不碰 `.agent`；`shell` 的命令字符串不做路径沙箱；硬链接仍是已知缺口。
+  - 线索：[工具与权限](tools-and-permissions.md)「Shell 命令怎么分级」「文件工具的路径策略」「安全模型与已知边界」；`packages/core/src/pathPolicy.ts`、`tools/bash.ts`、`tools/dangerous.ts`。
 
 - [ ] **11. 工具输出会在哪几个环节被截断？上限分别是多少、发生在写盘前还是写盘后？**
-  - 覆盖点：`maxReadChars`（默认 5 万）与 `maxToolOutputChars`（默认 2 万）；子代理回执 6000 字；截断发生在写入会话之前，和上下文预算丢弃是两个层次。
+  - 覆盖点：`read` 的 25,000 token / 256KB / 2000 行上限；`maxReadChars`（默认 5 万，用于技能正文渲染和 `skill` 附件，`read` 不使用）；`maxToolOutputChars`（默认 2 万）；子代理回执 6000 字；截断发生在写入会话之前，和上下文预算丢弃是两个层次。
   - 线索：[架构与运行机制](architecture.md)「上下文怎么装」末尾；`packages/core/src/tools/host.ts`。
 
 ## 四、子代理与任务
@@ -85,7 +85,7 @@
   - 线索：[MCP](mcp.md)；`packages/core/src/mcp/pool.ts`、`names.ts`、`redact.ts`；`packages/app/electron/mcpIpc.ts`。
 
 - [ ] **18. 技能和记忆分别如何进入上下文？为什么主会话不能写记忆？**
-  - 覆盖点：`SKILL.md` 格式、安装目录与停用名单、`/技能名` 注入与 8000 字截断、`read_skill`、技能脚本；记忆四类与两级 `AGENTS.md`；`user`/`feedback` 带正文、`project`/`reference` 只带一行；6000 字预算；后台提取固定走生文模型的回退链；`memory_read` 为什么只给子代理；提取游标 `memory-cursor.json`。
+  - 覆盖点：`SKILL.md` 格式、安装目录与停用名单、`/技能名` 注入与 8000 字截断、`skill`、技能脚本；记忆四类与两级 `AGENTS.md`；`user`/`feedback` 带正文、`project`/`reference` 只带一行；6000 字预算；后台提取固定走生文模型的回退链；`memory_read` 为什么只给子代理；提取游标 `memory-cursor.json`。
   - 线索：[技能](skills.md)、[记忆](memory.md)；`packages/core/src/skills/prompt.ts`、`memory/prompt.ts`、`extract.ts`；`packages/app/electron/memoryIpc.ts`。
 
 - [ ] **19. 工作台浏览器如何做到「网页碰不到应用」？标签怎么持久化、什么时候才加载？**

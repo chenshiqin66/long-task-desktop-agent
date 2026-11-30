@@ -39,20 +39,20 @@ function scripted(responses: LlmStreamChunk[][]): LlmProvider {
 
 describe("isParallelReadCall", () => {
   it("accepts plain reads and read-only shell commands", () => {
-    expect(isParallelReadCall("read_file", '{"path":"a"}')).toBe(true);
-    expect(isParallelReadCall("keyword_search", "{}")).toBe(true);
-    expect(isParallelReadCall("bash", '{"command":"cat a.txt"}')).toBe(true);
+    expect(isParallelReadCall("read", '{"path":"a"}')).toBe(true);
+    expect(isParallelReadCall("grep", "{}")).toBe(true);
+    expect(isParallelReadCall("shell", '{"kind":"bash","command":"cat a.txt"}')).toBe(true);
   });
 
   it("rejects writes, state-changing task tools, ask_user, subagents, MCP tools, and blocked commands", () => {
-    expect(isParallelReadCall("str_replace", '{"path":"a"}')).toBe(false);
+    expect(isParallelReadCall("edit", '{"path":"a"}')).toBe(false);
     expect(isParallelReadCall("claim_task", '{"id":"1"}')).toBe(false);
     expect(isParallelReadCall("complete_task", '{"id":"1"}')).toBe(false);
     expect(isParallelReadCall("ask_user", '{"question":"?"}')).toBe(false);
     expect(isParallelReadCall("subagent", '{"subagent_type":"explore"}')).toBe(false);
     expect(isParallelReadCall("mcp__srv__tool", "{}")).toBe(false);
-    expect(isParallelReadCall("bash", '{"command":"rm -rf /"}')).toBe(false);
-    expect(isParallelReadCall("bash", '{"command":"echo hi > out.txt"}')).toBe(false);
+    expect(isParallelReadCall("shell", '{"kind":"bash","command":"rm -rf /"}')).toBe(false);
+    expect(isParallelReadCall("shell", '{"kind":"bash","command":"echo hi > out.txt"}')).toBe(false);
   });
 });
 
@@ -98,35 +98,35 @@ describe("read-only calls in one response", () => {
   it("starts consecutive reads together and records their results in call order", async () => {
     const results = await run([
       [
-        callChunk("r1", "read_file", { path: "a.txt" }),
-        callChunk("r2", "read_file", { path: "b.txt" }),
-        callChunk("r3", "read_file", { path: "c.txt" }),
+        callChunk("r1", "read", { path: "a.txt" }),
+        callChunk("r2", "read", { path: "b.txt" }),
+        callChunk("r3", "read", { path: "c.txt" }),
       ],
     ]);
     expect(results).toEqual(["r1", "r2", "r3"]);
     // Every read starts before the first one ends.
-    const firstEnd = log.indexOf("end read_file:a.txt");
-    expect(log.indexOf("start read_file:b.txt")).toBeLessThan(firstEnd);
-    expect(log.indexOf("start read_file:c.txt")).toBeLessThan(firstEnd);
+    const firstEnd = log.indexOf("end read:a.txt");
+    expect(log.indexOf("start read:b.txt")).toBeLessThan(firstEnd);
+    expect(log.indexOf("start read:c.txt")).toBeLessThan(firstEnd);
   });
 
   it("a blocked call splits the run, so later reads start only after the earlier ones finish", async () => {
     const results = await run([
       [
-        callChunk("r1", "read_file", { path: "a.txt" }),
-        callChunk("r2", "read_file", { path: "b.txt" }),
-        callChunk("x", "bash", { command: "rm -rf /" }),
-        callChunk("r3", "read_file", { path: "c.txt" }),
+        callChunk("r1", "read", { path: "a.txt" }),
+        callChunk("r2", "read", { path: "b.txt" }),
+        callChunk("x", "shell", { kind: "bash", command: "rm -rf /" }),
+        callChunk("r3", "read", { path: "c.txt" }),
       ],
     ]);
     expect(results).toEqual(["r1", "r2", "x", "r3"]);
-    const lastReadEnd = Math.max(log.indexOf("end read_file:a.txt"), log.indexOf("end read_file:b.txt"));
-    expect(log.indexOf("start read_file:c.txt")).toBeGreaterThan(lastReadEnd);
+    const lastReadEnd = Math.max(log.indexOf("end read:a.txt"), log.indexOf("end read:b.txt"));
+    expect(log.indexOf("start read:c.txt")).toBeGreaterThan(lastReadEnd);
   });
 
   it("a single read keeps the ordinary path", async () => {
-    const results = await run([[callChunk("only", "read_file", { path: "a.txt" })]]);
+    const results = await run([[callChunk("only", "read", { path: "a.txt" })]]);
     expect(results).toEqual(["only"]);
-    expect(log).toEqual(["start read_file:a.txt", "end read_file:a.txt"]);
+    expect(log).toEqual(["start read:a.txt", "end read:a.txt"]);
   });
 });

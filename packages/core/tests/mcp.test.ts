@@ -191,7 +191,7 @@ describe("MCP permission does not arm the rest of the turn", () => {
     const provider: LlmProvider = {
       chatStream() {
         step += 1;
-        if (step === 1) return toolCall("write_file", {});
+        if (step === 1) return toolCall("write", {});
         if (step === 2) return toolCall("mcp__demo__ping", {});
         return text("done");
       },
@@ -201,7 +201,7 @@ describe("MCP permission does not arm the rest of the turn", () => {
       config: { ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000, baseUrl: "http://localhost", model: "test", apiKey: "k" },
       provider,
       permissions: gate,
-      tools: new ToolHost([fakeTool("write_file"), fakeTool("mcp__demo__ping")]),
+      tools: new ToolHost([fakeTool("write"), fakeTool("mcp__demo__ping")]),
     });
     const events: string[] = [];
     rt.onEvent((event) => {

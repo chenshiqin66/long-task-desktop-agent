@@ -144,13 +144,13 @@ describe("four-layer degradation", () => {
   });
 
   it("summarizes the latest batch when offload cannot bring the request down", async () => {
-    const calls = [1, 2, 3, 4].map((n) => call(`c${n}`, "read_file", { path: `f${n}.ts` }));
+    const calls = [1, 2, 3, 4].map((n) => call(`c${n}`, "read", { path: `f${n}.ts` }));
     const messages: Message[] = [
       raw("u1", "user", "go"),
       raw("a1", "assistant", "", { tool_calls: calls }),
       ...calls.map((c, i) =>
         raw(`t${i + 1}`, "tool", `BODY ${i} ${"z".repeat(4_000)}`, {
-          name: "read_file",
+          name: "read",
           tool_call_id: c.id,
           tool_call_arguments: c.function.arguments,
         }),
@@ -170,16 +170,16 @@ describe("four-layer degradation", () => {
   it("drops MCP tools for the minimal request and points at the manifest", async () => {
     const huge = "H".repeat(40_000);
     const tools = [
-      toolDef("read_file"),
+      toolDef("read"),
       toolDef("mcp__huge", huge, { type: "object", description: huge }),
     ];
-    const calls = [1, 2, 3, 4].map((n) => call(`c${n}`, "read_file", { path: `f${n}.ts` }));
+    const calls = [1, 2, 3, 4].map((n) => call(`c${n}`, "read", { path: `f${n}.ts` }));
     const messages: Message[] = [
       raw("u1", "user", "go"),
       raw("a1", "assistant", "", { tool_calls: calls }),
       ...calls.map((c, i) =>
         raw(`t${i + 1}`, "tool", `BODY ${i} ${"z".repeat(4_000)}`, {
-          name: "read_file",
+          name: "read",
           tool_call_id: c.id,
           tool_call_arguments: c.function.arguments,
         }),
@@ -190,7 +190,7 @@ describe("four-layer degradation", () => {
     expect(result.kind).toBe("send");
     if (result.kind !== "send") return;
     expect(result.level).toBe("minimal");
-    expect(result.tools.map((tool) => tool.name)).toEqual(["read_file"]);
+    expect(result.tools.map((tool) => tool.name)).toEqual(["read"]);
     expect(String(result.messages[0]?.content)).toContain("minimal mode");
     expect(String(result.messages[1]?.content)).toContain("manifest.md");
     const manifest = await readFile(
@@ -202,14 +202,14 @@ describe("four-layer degradation", () => {
 
   it("drops all tools for the no-tools request", async () => {
     const huge = "H".repeat(40_000);
-    const tools = [toolDef("read_file", huge, { type: "object", description: huge })];
-    const calls = [1, 2, 3, 4].map((n) => call(`c${n}`, "read_file", { path: `f${n}.ts` }));
+    const tools = [toolDef("read", huge, { type: "object", description: huge })];
+    const calls = [1, 2, 3, 4].map((n) => call(`c${n}`, "read", { path: `f${n}.ts` }));
     const messages: Message[] = [
       raw("u1", "user", "go"),
       raw("a1", "assistant", "", { tool_calls: calls }),
       ...calls.map((c, i) =>
         raw(`t${i + 1}`, "tool", `BODY ${i} ${"z".repeat(4_000)}`, {
-          name: "read_file",
+          name: "read",
           tool_call_id: c.id,
           tool_call_arguments: c.function.arguments,
         }),
@@ -232,20 +232,20 @@ describe("four-layer degradation", () => {
         events.push(`forced:${target?.path}:${level}`),
       onOffloaded: (_tool, target) => events.push(`offloaded:${target?.path}`),
     };
-    const old = call("c_old", "read_file", { path: "old.ts" });
-    const batch = [1, 2, 3, 4].map((n) => call(`c${n}`, "read_file", { path: `f${n}.ts` }));
+    const old = call("c_old", "read", { path: "old.ts" });
+    const batch = [1, 2, 3, 4].map((n) => call(`c${n}`, "read", { path: `f${n}.ts` }));
     const messages: Message[] = [
       raw("u1", "user", "task"),
       raw("a_old", "assistant", "", { tool_calls: [old] }),
       raw("t_old", "tool", "OLD ".repeat(1_000), {
-        name: "read_file",
+        name: "read",
         tool_call_id: old.id,
         tool_call_arguments: old.function.arguments,
       }),
       raw("a_batch", "assistant", "", { tool_calls: batch }),
       ...batch.map((c, i) =>
         raw(`t${i + 1}`, "tool", `BODY ${i} ${"z".repeat(4_000)}`, {
-          name: "read_file",
+          name: "read",
           tool_call_id: c.id,
           tool_call_arguments: c.function.arguments,
         }),

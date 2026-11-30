@@ -156,7 +156,7 @@ describe("task notification inbox", () => {
               tool_call: {
                 id: "call_1",
                 type: "function" as const,
-                function: { name: SHELL_TOOL_NAME, arguments: JSON.stringify({ command: "echo hi" }) },
+                function: { name: SHELL_TOOL_NAME, arguments: JSON.stringify({ kind: process.platform === "win32" ? "powershell" : "bash", command: "echo hi" }) },
               },
             };
           })();

@@ -191,6 +191,7 @@ export interface AgentConfig {
   bashTimeoutMs: number;
   maxSteps: number;
   maxToolOutputChars: number;
+  /** Character budget for skill body rendering and skill file reads. The read tool must not use this field; it has its own 25k-token / 256KB / 2000-line caps. */
   maxReadChars: number;
   maxSearchResults: number;
   /** Text context window. Missing means the model cannot send until configured. */

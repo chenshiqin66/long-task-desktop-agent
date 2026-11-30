@@ -31,17 +31,17 @@ export function forceKillChild(child: ChildProcess): void {
   }
 }
 
-/** Reject oversized shell payloads that should use write_file / str_replace instead. */
+/** Reject oversized shell payloads that should use write / edit instead. */
 export const MAX_BASH_COMMAND_CHARS = 8_000;
 
 /** Tool name sent to the model. On Windows this is PowerShell, so the model does not emit bash. */
 export const SHELL_TOOL_NAME = process.platform === "win32" ? "powershell" : "bash";
 
 const POWERSHELL_DESCRIPTION =
-  "Run a command in the workspace with Windows PowerShell (powershell.exe). The host is Windows: use PowerShell 5.1 syntax and Windows paths (C:\\folder\\file). PowerShell 5.1 has no && or ||; chain with semicolons or if. Do not launch bash.exe, wsl.exe, or Git Bash, and do not use /mnt, /usr, apt, or fc-list. Do not create or edit file contents with here-strings, Set-Content, Add-Content, Out-File, or redirection; use write_file or str_replace. Prefer list_dir, read_file, and keyword_search for inspection.";
+  "Run a command in the workspace with Windows PowerShell (powershell.exe). The host is Windows: use PowerShell 5.1 syntax and Windows paths (C:\\folder\\file). PowerShell 5.1 has no && or ||; chain with semicolons or if. Do not launch bash.exe, wsl.exe, or Git Bash, and do not use /mnt, /usr, apt, or fc-list. Do not create or edit file contents with here-strings, Set-Content, Add-Content, Out-File, or redirection; use write or edit. Prefer list, read, glob, and grep for inspection.";
 
 const BASH_DESCRIPTION =
-  "Run a shell command in the workspace directory. Do not use bash to create or edit file contents (no heredoc, echo/printf redirects); use write_file or str_replace instead. Prefer list_dir / read_file / keyword_search for inspection when possible.";
+  "Run a shell command in the workspace directory. Do not use bash to create or edit file contents (no heredoc, echo/printf redirects); use write or edit instead. Prefer list / read / glob / grep for inspection when possible.";
 
 export const bashTool: Tool = {
   definition: {
@@ -66,7 +66,7 @@ export const bashTool: Tool = {
     if (!command) return { content: "Missing command", is_error: true };
     if (command.length > MAX_BASH_COMMAND_CHARS) {
       return {
-        content: `Command too long (${command.length} chars; max ${MAX_BASH_COMMAND_CHARS}). Use write_file or str_replace for file content instead of shell redirection or here-strings.`,
+        content: `Command too long (${command.length} chars; max ${MAX_BASH_COMMAND_CHARS}). Use write or edit for file content instead of shell redirection or here-strings.`,
         is_error: true,
       };
     }

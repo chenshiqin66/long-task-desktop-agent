@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { TaskStore } from "../src/store/taskStore.js";
 import { MAIN_TASK_OWNER } from "../src/tools/taskTools.js";
-import { SHELL_TOOL_NAME } from "../src/tools/bash.js";
+import { SHELL_TOOL_NAME } from "../src/tools/shell.js";
 import {
   isMainWorkTool,
   maybeClaimMainWork,
@@ -28,23 +28,21 @@ describe("main task auto-claim", () => {
 
   it("treats shell, writes, skill scripts, and MCP calls as parent work", () => {
     expect(isMainWorkTool(SHELL_TOOL_NAME)).toBe(true);
-    expect(isMainWorkTool("bash")).toBe(true);
-    expect(isMainWorkTool("powershell")).toBe(true);
-    expect(isMainWorkTool("write_file")).toBe(true);
-    expect(isMainWorkTool("str_replace")).toBe(true);
-    expect(isMainWorkTool("delete_file")).toBe(true);
+    expect(isMainWorkTool("write")).toBe(true);
+    expect(isMainWorkTool("edit")).toBe(true);
+    expect(isMainWorkTool("delete")).toBe(true);
     expect(isMainWorkTool("run_skill_script")).toBe(true);
     expect(isMainWorkTool("mcp__amap__ping")).toBe(true);
-    expect(isMainWorkTool("read_file")).toBe(false);
-    expect(isMainWorkTool("list_dir")).toBe(false);
-    expect(isMainWorkTool("keyword_search")).toBe(false);
+    expect(isMainWorkTool("read")).toBe(false);
+    expect(isMainWorkTool("list")).toBe(false);
+    expect(isMainWorkTool("grep")).toBe(false);
     expect(isMainWorkTool("web_search")).toBe(false);
     expect(isMainWorkTool("claim_task")).toBe(false);
     expect(isMainWorkTool("task_list")).toBe(false);
     expect(isMainWorkTool("subagent")).toBe(false);
     expect(isMainWorkTool("ask_user")).toBe(false);
     expect(isMainWorkTool("memory_read")).toBe(false);
-    expect(isMainWorkTool("read_skill")).toBe(false);
+    expect(isMainWorkTool("skill")).toBe(false);
   });
 
   it("picks the only unblocked pending task", async () => {
@@ -82,11 +80,11 @@ describe("main task auto-claim", () => {
     await store.claim("1", MAIN_TASK_OWNER);
     await store.complete("1", MAIN_TASK_OWNER);
 
-    expect(await maybeClaimMainWork(store, "read_file")).toBeNull();
+    expect(await maybeClaimMainWork(store, "read")).toBeNull();
     expect((await store.get("2")).value).toMatchObject({ status: "pending" });
     expect((await store.get("2")).value?.owner).toBeUndefined();
 
-    const claimed = await maybeClaimMainWork(store, "write_file");
+    const claimed = await maybeClaimMainWork(store, "write");
     expect(claimed).toMatchObject({ id: "2", status: "in_progress", owner: MAIN_TASK_OWNER });
     expect((await store.get("2")).value).toMatchObject({
       status: "in_progress",

@@ -342,7 +342,7 @@ function detailOf(name: string, args: Record<string, unknown>): string {
     return typeof value === "string" ? value.trim() : "";
   };
   if (name === "web_search") return stringOf("query");
-  if (name === "powershell" || name === "bash") return stringOf("command");
+  if (name === "shell" || name === "powershell" || name === "bash") return stringOf("command");
   if (name === "memory_read") return stringOf("name");
   if (name.startsWith("mcp__")) return "";
   return stringOf("path");

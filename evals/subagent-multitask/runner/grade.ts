@@ -112,7 +112,7 @@ export function writesByParent(o: Observation, under?: string): ObservedCall[] {
   const prefix = under ? normalizePath(under).toLowerCase() : "";
   return o.parentCalls.filter((call) => {
     const name = call.call.function.name;
-    if (name !== "write_file" && name !== "str_replace" && name !== "delete_file") return false;
+    if (name !== "write" && name !== "edit" && name !== "delete") return false;
     if (!prefix) return true;
     const path = normalizePath(call.args.path).toLowerCase();
     return path === prefix || path.startsWith(`${prefix}/`);

@@ -59,20 +59,20 @@ async function workspace(): Promise<string> {
 describe("offloadMessages", () => {
   it("writes manifest, transcript and result files and keeps recent rows", async () => {
     const ws = await workspace();
-    const read = call("c_old", "read_file", { path: "src/old.ts" });
-    const latest = call("c_latest", "read_file", { path: "src/latest.ts" });
+    const read = call("c_old", "read", { path: "src/old.ts" });
+    const latest = call("c_latest", "read", { path: "src/latest.ts" });
     const rawMessages: Message[] = [
       raw("u1", "user", "first task"),
       raw("a1", "assistant", "", { tool_calls: [read] }),
       raw("t1", "tool", "OLD BODY ".repeat(50), {
-        name: "read_file",
+        name: "read",
         tool_call_id: "c_old",
         tool_call_arguments: JSON.stringify({ path: "src/old.ts" }),
       }),
       raw("u2", "user", "second"),
       raw("a2", "assistant", "", { tool_calls: [latest] }),
       raw("t2", "tool", "LATEST", {
-        name: "read_file",
+        name: "read",
         tool_call_id: "c_latest",
         tool_call_arguments: JSON.stringify({ path: "src/latest.ts" }),
       }),
@@ -119,18 +119,18 @@ describe("offloadMessages", () => {
 
   it("keeps tool call pairs together", async () => {
     const ws = await workspace();
-    const a = call("c1", "read_file", { path: "a.ts" });
-    const b = call("c2", "read_file", { path: "b.ts" });
+    const a = call("c1", "read", { path: "a.ts" });
+    const b = call("c2", "read", { path: "b.ts" });
     const rawMessages: Message[] = [
       raw("u0", "user", "task"),
       raw("a1", "assistant", "", { tool_calls: [a, b] }),
       raw("t1", "tool", "A".repeat(3000), {
-        name: "read_file",
+        name: "read",
         tool_call_id: "c1",
         tool_call_arguments: a.function.arguments,
       }),
       raw("t2", "tool", "B".repeat(3000), {
-        name: "read_file",
+        name: "read",
         tool_call_id: "c2",
         tool_call_arguments: b.function.arguments,
       }),
@@ -160,9 +160,9 @@ describe("offloadMessages", () => {
   it("formats roles, turns and tool calls in the transcript", () => {
     const text = transcriptText([
       raw("u1", "user", "hello"),
-      raw("a1", "assistant", "", { tool_calls: [call("c1", "read_file", { path: "a.ts" })] }),
+      raw("a1", "assistant", "", { tool_calls: [call("c1", "read", { path: "a.ts" })] }),
     ]);
     expect(text).toContain("[user turn=t id=u1");
-    expect(text).toContain("工具调用：read_file");
+    expect(text).toContain("工具调用：read");
   });
 });

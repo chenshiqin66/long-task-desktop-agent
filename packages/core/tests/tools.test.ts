@@ -110,7 +110,7 @@ describe("tools", () => {
     ].sort());
   });
 
-  it("write creates nested file and read_file round-trips", async () => {
+  it("write creates nested file and read round-trips", async () => {
     const r = await host.execute(
       "write",
       JSON.stringify({ path: "nested/out.txt", content: "hello-write" }),
