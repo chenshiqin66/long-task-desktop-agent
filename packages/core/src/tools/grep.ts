@@ -1,9 +1,11 @@
+import { execFile, type ExecFileException } from "node:child_process";
 import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, relative, resolve, sep } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 import { estimateTextTokens } from "../context/tokenBudget.js";
 import { createPathPolicy, type PathPolicy } from "../pathPolicy.js";
 import { isPathInside } from "../pathSandbox.js";
 import { matchGlob, SEARCH_SKIP_DIRS } from "./glob.js";
+import { buildRgArgs, parseRgOutput } from "./grepRg.js";
 import type { Tool, ToolContext, ToolResult } from "./types.js";
 
 export const GREP_TOOL_NAME = "grep";
@@ -179,6 +181,112 @@ function truncateCompleteBlocks(lines: string[], maxTokens: number): { lines: st
   return { lines: kept, truncated: false };
 }
 
+
+let rgVersionCheck: Promise<boolean> | undefined;
+
+function detectRg(): Promise<boolean> {
+  rgVersionCheck ??= new Promise((resolve) => {
+    execFile("rg", ["--version"], { encoding: "utf8", timeout: 3000, windowsHide: true }, (err) => {
+      resolve(!err);
+    });
+  });
+  return rgVersionCheck;
+}
+
+function runRg(args: string[], cwd: string, opts: { signal?: AbortSignal; timeoutMs?: number }): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "rg",
+      args,
+      {
+        cwd,
+        encoding: "utf8",
+        timeout: opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : 30_000,
+        windowsHide: true,
+        signal: opts.signal,
+      },
+      (err, stdout) => {
+        if (!err) {
+          resolve(stdout);
+          return;
+        }
+        const code = (err as ExecFileException).code;
+        if (code === 1) {
+          resolve(stdout ?? "");
+          return;
+        }
+        reject(err);
+      },
+    );
+  });
+}
+
+function remapRgPath(rgPath: string, dirDisplay: string, fileDisplay?: string): string {
+  if (fileDisplay) return fileDisplay;
+  const cleaned = rgPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!cleaned || cleaned === ".") return dirDisplay === "." ? "." : dirDisplay;
+  if (!dirDisplay || dirDisplay === ".") return cleaned;
+  return `${dirDisplay}/${cleaned}`;
+}
+
+function parseContextLine(line: string): GrepHit | undefined {
+  const match = /^(.*)-(\d+)-(.*)$/.exec(line);
+  if (!match) return undefined;
+  return { path: match[1]!, line: Number(match[2]), text: match[3]! };
+}
+
+async function collectHitsWithRg(input: {
+  pattern: string;
+  path: string;
+  include?: string[];
+  exclude?: string[];
+  ignoreCase?: boolean;
+  regex?: boolean;
+  contextLines?: number;
+  searchRoot: string;
+  dirDisplay: string;
+  fileDisplay?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}): Promise<{ hits: GrepHit[]; fileLines: Map<string, string[]> }> {
+  const stdout = await runRg(
+    buildRgArgs({
+      pattern: input.pattern,
+      path: input.path,
+      include: input.include,
+      exclude: input.exclude,
+      ignoreCase: input.ignoreCase,
+      regex: input.regex,
+      contextLines: input.contextLines,
+    }),
+    input.searchRoot,
+    { signal: input.signal, timeoutMs: input.timeoutMs },
+  );
+  const parsed = parseRgOutput(stdout);
+  const hits: GrepHit[] = [];
+  const fileLines = new Map<string, string[]>();
+  const setLine = (path: string, line: number, text: string) => {
+    let lines = fileLines.get(path);
+    if (!lines) {
+      lines = [];
+      fileLines.set(path, lines);
+    }
+    lines[line - 1] = text;
+  };
+  for (const hit of parsed.hits) {
+    const path = remapRgPath(hit.path, input.dirDisplay, input.fileDisplay);
+    hits.push({ path, line: hit.line, text: hit.text });
+    setLine(path, hit.line, hit.text);
+  }
+  for (const raw of parsed.context) {
+    const item = parseContextLine(raw);
+    if (!item) continue;
+    const path = remapRgPath(item.path, input.dirDisplay, input.fileDisplay);
+    setLine(path, item.line, item.text);
+  }
+  return { hits, fileLines };
+}
+
 export const grepTool: Tool = {
   definition: {
     name: GREP_TOOL_NAME,
@@ -228,9 +336,33 @@ export const grepTool: Tool = {
 
     const startInfo = await stat(start.real);
     const searchRoot = startInfo.isFile() ? dirname(start.real) : start.real;
-    const hits: GrepHit[] = [];
+    let hits: GrepHit[] = [];
     const seen = new Set<string>();
-    const fileLines = new Map<string, string[]>();
+    let fileLines = new Map<string, string[]>();
+    let usedRg = false;
+    if (await detectRg()) {
+      try {
+        const collected = await collectHitsWithRg({
+          pattern,
+          path: startInfo.isFile() ? basename(start.real) : ".",
+          include,
+          exclude,
+          ignoreCase: args.ignore_case === true,
+          regex: args.regex === true,
+          contextLines,
+          searchRoot,
+          dirDisplay: toPosixRelative(start.root.path, searchRoot),
+          fileDisplay: startInfo.isFile() ? toPosixRelative(start.root.path, start.real) : undefined,
+          signal: ctx.signal,
+          timeoutMs: ctx.bashTimeoutMs,
+        });
+        hits = collected.hits;
+        fileLines = collected.fileLines;
+        usedRg = true;
+      } catch {
+        usedRg = false;
+      }
+    }
 
     const considerFile = async (abs: string): Promise<void> => {
       if (ctx.signal?.aborted) return;
@@ -294,8 +426,10 @@ export const grepTool: Tool = {
       }
     };
 
-    if (startInfo.isFile()) await considerFile(start.real);
-    else await walk(start.real);
+    if (!usedRg) {
+      if (startInfo.isFile()) await considerFile(start.real);
+      else await walk(start.real);
+    }
 
     if (ctx.signal?.aborted) return { content: "Cancelled", is_error: true };
 
