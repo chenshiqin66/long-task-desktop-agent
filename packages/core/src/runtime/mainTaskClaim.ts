@@ -1,6 +1,6 @@
 import { openBlockedBy, TaskStore, type TaskRecord } from "../store/taskStore.js";
 import { MAIN_TASK_OWNER } from "../tools/taskTools.js";
-import { SHELL_TOOL_NAME } from "../tools/bash.js";
+import { SHELL_TOOL_NAME } from "../tools/shell.js";
 import { RUN_SKILL_SCRIPT_TOOL_NAME } from "../tools/runSkillScript.js";
 
 /**
@@ -10,8 +10,8 @@ import { RUN_SKILL_SCRIPT_TOOL_NAME } from "../tools/runSkillScript.js";
  * until it is handed to explore.
  */
 export function isMainWorkTool(name: string): boolean {
-  if (name === "bash" || name === "powershell" || name === SHELL_TOOL_NAME) return true;
-  if (name === "write_file" || name === "str_replace" || name === "delete_file") return true;
+  if (name === SHELL_TOOL_NAME) return true;
+  if (name === "write" || name === "edit" || name === "delete") return true;
   if (name === RUN_SKILL_SCRIPT_TOOL_NAME) return true;
   return name.startsWith("mcp__");
 }

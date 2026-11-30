@@ -3,6 +3,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { createPathPolicy, type PathPolicy, type ResolvedPath } from "../pathPolicy.js";
 import { isPathInside } from "../pathSandbox.js";
 import type { Tool, ToolContext, ToolResult } from "./types.js";
+import { writeScopeError } from "./writeScope.js";
 
 export const WRITE_TOOL_NAME = "write";
 export const WRITE_MAX_CHARS = 500_000;
@@ -15,6 +16,15 @@ export function policyOf(ctx: ToolContext): PathPolicy {
       additionalRoots: ctx.additionalRoots?.map((path) => ({ path })),
     })
   );
+}
+
+export async function assertWriteScope(ctx: ToolContext, requested: string): Promise<string | null> {
+  return writeScopeError({
+    workspacePath: ctx.workspacePath,
+    requested,
+    writeRoot: ctx.writeRoot,
+    blockedOutputDirs: ctx.blockedOutputDirs,
+  });
 }
 
 export function countLines(content: string): number {
@@ -97,6 +107,8 @@ export const writeTool: Tool = {
     if (!pathArg) return { content: "Missing path", is_error: true };
     if (args.content == null) return { content: "Missing content", is_error: true };
     if (ctx.signal?.aborted) return { content: "Cancelled", is_error: true };
+    const scoped = await assertWriteScope(ctx, pathArg);
+    if (scoped) return { content: scoped, is_error: true };
     const content = String(args.content);
     if (content.length > WRITE_MAX_CHARS) {
       return {

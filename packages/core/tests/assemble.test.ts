@@ -52,7 +52,7 @@ describe("assembleContext", () => {
     const call: ToolCall = {
       id: "call_write",
       type: "function",
-      function: { name: "write_file", arguments: args },
+      function: { name: "write", arguments: args },
     };
     const assistant: Message = {
       id: "a",
@@ -68,7 +68,7 @@ describe("assembleContext", () => {
       session_id: "s",
       turn_id: "t",
       role: "tool",
-      name: "write_file",
+      name: "write",
       tool_call_id: "call_write",
       content: `Wrote ${html.length} chars to long-horizon-agent-architecture.html`,
       is_error: false,
@@ -95,7 +95,7 @@ describe("assembleContext", () => {
     const call: ToolCall = {
       id: "call_write",
       type: "function",
-      function: { name: "write_file", arguments: args },
+      function: { name: "write", arguments: args },
     };
     const assistant: Message = {
       id: "a",
@@ -111,7 +111,7 @@ describe("assembleContext", () => {
       session_id: "s",
       turn_id: "t",
       role: "tool",
-      name: "write_file",
+      name: "write",
       tool_call_id: "call_write",
       content: "Missing path",
       is_error: true,
@@ -141,7 +141,7 @@ describe("assembleContext", () => {
     expect(sentOpen?.tool_calls?.[0]?.function.arguments).toBe(args);
   });
 
-  it("elides a legacy successful str_replace that has no is_error flag", () => {
+  it("elides a legacy successful edit that has no is_error flag", () => {
     const oldString = "z".repeat(400);
     const newString = "q".repeat(400);
     const args = JSON.stringify({ path: "note.html", old_string: oldString, new_string: newString });
@@ -152,7 +152,7 @@ describe("assembleContext", () => {
       role: "assistant",
       content: "",
       tool_calls: [
-        { id: "call_edit", type: "function", function: { name: "str_replace", arguments: args } },
+        { id: "call_edit", type: "function", function: { name: "edit", arguments: args } },
       ],
       created_at: "2026-10-30T00:00:00.000Z",
     };
@@ -165,7 +165,7 @@ describe("assembleContext", () => {
           session_id: "s",
           turn_id: "t",
           role: "tool",
-          name: "str_replace",
+          name: "edit",
           tool_call_id: "call_edit",
           content: "Updated note.html (1 replacement)",
           created_at: "2026-10-30T00:00:01.000Z",
@@ -183,7 +183,7 @@ describe("assembleContext", () => {
     });
     const sent = assembled.messages.find((m) => m.role === "assistant");
     const note = JSON.parse(sent?.tool_calls?.[0]?.function.arguments ?? "{}").note as string;
-    expect(note).toContain("str_replace 修改 note.html");
+    expect(note).toContain("edit 修改 note.html");
     expect(note).toContain("旧文本 400 字，新文本 400 字");
     expect(note).toContain("不要照这个格式调用工具");
   });
@@ -195,21 +195,21 @@ describe("assembleContext", () => {
     const oldTool = toolMessage({
       id: "old_tool",
       callId: "call_old",
-      name: "read_file",
+      name: "read",
       content: oldBody,
       arguments: { path: "src/old.ts" },
     });
     const leftTool = toolMessage({
       id: "left_tool",
       callId: "call_left",
-      name: "read_file",
+      name: "read",
       content: left,
       arguments: { path: "src/left.ts" },
     });
     const rightTool = toolMessage({
       id: "right_tool",
       callId: "call_right",
-      name: "list_dir",
+      name: "list",
       content: right,
       arguments: { path: "src" },
     });
@@ -217,11 +217,11 @@ describe("assembleContext", () => {
       systemPrompt: "sys",
       history: [
         userMessage("u", "t", "read the files"),
-        assistantCall("a1", "t", "call_old", "read_file", { path: "src/old.ts" }),
+        assistantCall("a1", "t", "call_old", "read", { path: "src/old.ts" }),
         oldTool,
         assistantCalls("a2", "t", [
-          ["call_left", "read_file", { path: "src/left.ts" }],
-          ["call_right", "list_dir", { path: "src" }],
+          ["call_left", "read", { path: "src/left.ts" }],
+          ["call_right", "list", { path: "src" }],
         ]),
         leftTool,
       ],
@@ -246,13 +246,13 @@ describe("assembleContext", () => {
       history: [
         userMessage("u", "t", "go"),
         assistantCalls("a", "t", [
-          ["call_left", "read_file", { path: "left.ts" }],
-          ["call_right", "read_file", { path: "right.ts" }],
+          ["call_left", "read", { path: "left.ts" }],
+          ["call_right", "read", { path: "right.ts" }],
         ]),
         toolMessage({
           id: "left",
           callId: "call_left",
-          name: "read_file",
+          name: "read",
           content: left,
           arguments: { path: "left.ts" },
         }),
@@ -260,7 +260,7 @@ describe("assembleContext", () => {
       currentUser: toolMessage({
         id: "right",
         callId: "call_right",
-        name: "read_file",
+        name: "read",
         content: right,
         arguments: { path: "right.ts" },
       }),
@@ -276,11 +276,11 @@ describe("assembleContext", () => {
       systemPrompt: "sys",
       history: [
         userMessage("u0", "t0", "earlier"),
-        assistantCall("a", "t0", "call_read", "keyword_search", { path: "src", queries: ["budget"] }),
+        assistantCall("a", "t0", "call_read", "grep", { path: "src", queries: ["budget"] }),
         toolMessage({
           id: "read",
           callId: "call_read",
-          name: "keyword_search",
+          name: "grep",
           content: body,
           arguments: { path: "src", queries: ["budget"] },
         }),
@@ -289,7 +289,7 @@ describe("assembleContext", () => {
       budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     const stubbedSearch = assembled.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "";
-    expect(stubbedSearch).toContain("此前 keyword_search 的结果已省略（src，600 字）");
+    expect(stubbedSearch).toContain("此前 grep 的结果已省略（src，600 字）");
     expect(stubbedSearch).toContain("查询：budget");
     expect(stubbedSearch).toContain("派 explore");
     expect(stubbedSearch).not.toContain("需要时再搜索");
@@ -297,26 +297,26 @@ describe("assembleContext", () => {
     expect(stubbedSearch.length).toBeLessThanOrEqual(600);
   });
 
-  it("keeps an earlier read_skill in the same turn while it fits the turn budget", () => {
+  it("keeps an earlier skill in the same turn while it fits the turn budget", () => {
     const body = "K".repeat(600);
     const assembled = assembleContext({
       systemPrompt: "sys",
       history: [
         userMessage("u", "t", "use the skill"),
-        assistantCall("a1", "t", "call_skill", "read_skill", { name: "demo" }),
+        assistantCall("a1", "t", "call_skill", "skill", { name: "demo" }),
         toolMessage({
           id: "skill",
           callId: "call_skill",
-          name: "read_skill",
+          name: "skill",
           content: body,
           arguments: { name: "demo" },
         }),
-        assistantCall("a2", "t", "call_read", "read_file", { path: "now.ts" }),
+        assistantCall("a2", "t", "call_read", "read", { path: "now.ts" }),
       ],
       currentUser: toolMessage({
         id: "read",
         callId: "call_read",
-        name: "read_file",
+        name: "read",
         content: "fresh",
         arguments: { path: "now.ts" },
       }),
@@ -334,12 +334,12 @@ describe("assembleContext", () => {
       history: [
         userMessage("u", "t0", "work"),
         assistantCalls("a", "t0", [
-          ["call_short", "read_file", { path: "short.ts" }],
+          ["call_short", "read", { path: "short.ts" }],
           ["call_ask", "ask_user", { question: "which?" }],
           ["call_task", "task_get", { id: "1" }],
           ["call_sub", "subagent", { task: "look" }],
         ]),
-        toolMessage({ id: "s", callId: "call_short", name: "read_file", content: short, arguments: { path: "short.ts" } }),
+        toolMessage({ id: "s", callId: "call_short", name: "read", content: short, arguments: { path: "short.ts" } }),
         toolMessage({ id: "ask", callId: "call_ask", name: "ask_user", content: long, arguments: { question: "which?" } }),
         toolMessage({ id: "task", callId: "call_task", name: "task_get", content: long, arguments: { id: "1" } }),
         toolMessage({ id: "sub", callId: "call_sub", name: "subagent", content: long, arguments: { task: "look" } }),
@@ -360,14 +360,14 @@ describe("assembleContext", () => {
       history: [
         userMessage("u", "t0", "inspect"),
         assistantCalls("a", "t0", [
-          ["call_sh", "powershell", { command: "Get-ChildItem" }],
+          ["call_sh", "shell", { command: "Get-ChildItem" }],
           ["call_web", "web_search", { query: "context budget" }],
           ["call_mcp", "mcp__notes__search", { q: "budget" }],
         ]),
         toolMessage({
           id: "sh",
           callId: "call_sh",
-          name: "powershell",
+          name: "shell",
           content: body,
           arguments: { command: "Get-ChildItem" },
         }),
@@ -390,7 +390,7 @@ describe("assembleContext", () => {
       budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     const sh = assembled.messages.find((m) => m.tool_call_id === "call_sh")?.content ?? "";
-    expect(sh).toContain("此前 powershell 的结果已省略（Get-ChildItem，900 字）");
+    expect(sh).toContain("此前 shell 的结果已省略（Get-ChildItem，900 字）");
     expect(sh).toContain("不要为了看旧输出而重跑");
     expect(sh).toContain("命令：Get-ChildItem");
     expect(sh).not.toContain("需要时再读");
@@ -412,19 +412,19 @@ describe("assembleContext", () => {
       systemPrompt: "sys",
       history: [
         userMessage("u", "t", "edit"),
-        assistantCall("a1", "t", "call_read", "read_file", { path: "note.html" }),
+        assistantCall("a1", "t", "call_read", "read", { path: "note.html" }),
         toolMessage({
           id: "read",
           callId: "call_read",
-          name: "read_file",
+          name: "read",
           content: body,
           arguments: { path: "note.html" },
         }),
-        assistantCall("a2", "t", "call_write", "write_file", { path: "note.html", content: "new" }),
+        assistantCall("a2", "t", "call_write", "write", { path: "note.html", content: "new" }),
         toolMessage({
           id: "wrote",
           callId: "call_write",
-          name: "write_file",
+          name: "write",
           content: "Wrote 3 chars to note.html",
           arguments: { path: "note.html", content: "new" },
           is_error: false,
@@ -434,7 +434,7 @@ describe("assembleContext", () => {
       budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     const overwritten = assembled.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "";
-    expect(overwritten).toContain("此前 read_file 的结果已省略（note.html，700 字）");
+    expect(overwritten).toContain("此前 read 的结果已省略（note.html，700 字）");
     expect(overwritten).toContain("该路径之后被改过");
     expect(overwritten).toContain("派 explore");
     expect(overwritten).not.toContain("要新内容再读");
@@ -451,7 +451,7 @@ describe("assembleContext", () => {
       turn_id: "t",
       role: "assistant",
       content: "",
-      tool_calls: [{ id: "call_write", type: "function", function: { name: "write_file", arguments: args } }],
+      tool_calls: [{ id: "call_write", type: "function", function: { name: "write", arguments: args } }],
       created_at: "2026-10-30T00:00:00.000Z",
     };
     const failed: Message = {
@@ -459,7 +459,7 @@ describe("assembleContext", () => {
       session_id: "s",
       turn_id: "t",
       role: "tool",
-      name: "write_file",
+      name: "write",
       tool_call_id: "call_write",
       content: "Missing parent directory",
       is_error: true,
@@ -491,11 +491,11 @@ describe("assembleContext", () => {
       budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     }).messages.find((m) => m.tool_calls?.[0]?.id === "call_write");
     const note = JSON.parse(stubbed?.tool_calls?.[0]?.function.arguments ?? "{}").note as string;
-    expect(note).toContain("write_file 写入 a.html 的内容，共 800 字");
+    expect(note).toContain("write 写入 a.html 的内容，共 800 字");
     expect(note).toContain("这次调用失败，没有写入成功。");
   });
 
-  it("puts an extract in an omitted read_file stub and leaves the disk message intact", () => {
+  it("puts an extract in an omitted read stub and leaves the disk message intact", () => {
     const body = [
       "# Install",
       "export function prepareEnv() {",
@@ -507,7 +507,7 @@ describe("assembleContext", () => {
     const original = toolMessage({
       id: "read",
       callId: "call_read",
-      name: "read_file",
+      name: "read",
       content: body,
       arguments: { path: "docker/install.sh" },
     });
@@ -515,14 +515,14 @@ describe("assembleContext", () => {
       systemPrompt: "sys",
       history: [
         userMessage("u0", "t0", "earlier"),
-        assistantCall("a", "t0", "call_read", "read_file", { path: "docker/install.sh" }),
+        assistantCall("a", "t0", "call_read", "read", { path: "docker/install.sh" }),
         original,
       ],
       currentUser: userMessage("u1", "t1", "continue"),
       budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     const stub = assembled.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "";
-    expect(stub).toContain("此前 read_file 的结果已省略（docker/install.sh，");
+    expect(stub).toContain("此前 read 的结果已省略（docker/install.sh，");
     expect(stub).toContain("派 explore 去读，不要自己分段重读");
     expect(stub).toContain("# Install");
     expect(stub).toContain("export function prepareEnv()");
@@ -539,11 +539,11 @@ describe("assembleContext", () => {
     const originals: Message[] = [];
     for (let i = 0; i < 80; i += 1) {
       const callId = `call_${i}`;
-      history.push(assistantCall(`a${i}`, "t0", callId, "read_file", { path: `src/f${i}.ts` }));
+      history.push(assistantCall(`a${i}`, "t0", callId, "read", { path: `src/f${i}.ts` }));
       const tool = toolMessage({
         id: `r${i}`,
         callId,
-        name: "read_file",
+        name: "read",
         content: body,
         arguments: { path: `src/f${i}.ts` },
       });
@@ -572,7 +572,7 @@ describe("assembleContext", () => {
   it("maps outbound rows back to raw messages and marks synthetic repairs", () => {
     const history: Message[] = [
       userMessage("u1", "t0", "first"),
-      assistantCall("a1", "t0", "call_open", "read_file", { path: "x.ts" }),
+      assistantCall("a1", "t0", "call_open", "read", { path: "x.ts" }),
     ];
     const current = userMessage("u2", "t1", "now");
     const out = assembleContext({
@@ -609,7 +609,7 @@ describe("assembleContext", () => {
         role: "assistant",
         content: "now",
         tool_calls: [
-          { id: "call_big", type: "function", function: { name: "write_file", arguments: "z".repeat(3000) } },
+          { id: "call_big", type: "function", function: { name: "write", arguments: "z".repeat(3000) } },
         ],
         created_at: "2026-10-30T00:00:02.000Z",
       },

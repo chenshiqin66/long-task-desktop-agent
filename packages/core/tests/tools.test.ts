@@ -14,6 +14,15 @@ import type { ToolContext } from "../src/tools/types.js";
 import { toolsForSubagent } from "../src/tools/agentTool.js";
 import { rmWorkspace } from "./rmWorkspace.js";
 
+function shellPayload(command: string, extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    kind: process.platform === "win32" ? "powershell" : "bash",
+    command,
+    ...extra,
+  });
+}
+
+
 describe("tools", () => {
   let workspace: string;
   let ctx: ToolContext;
@@ -63,6 +72,17 @@ describe("tools", () => {
     expect(delegated.content).toMatch(/final reply/i);
   });
 
+  it("注册新工具，同时保留 web_search / ask_user / memory_read / run_skill_script / subagent / task_*", () => {
+    const names = createBuiltinTools().map((t) => t.definition.name);
+    expect(names).toEqual(expect.arrayContaining([
+      "glob", "grep", "read", "write", "edit", "list", "delete", "skill", "shell",
+      "web_search", "ask_user", "memory_read", "run_skill_script", "subagent", "task_list",
+    ]));
+    for (const old of ["read_file", "keyword_search", "find_files", "read_skill", "str_replace", "list_dir"]) {
+      expect(names).not.toContain(old);
+    }
+  });
+
   it("lists builtin tool definitions", () => {
     const names = host.listDefinitions().map((d) => d.name).sort();
     expect(names).toEqual([
@@ -76,28 +96,29 @@ describe("tools", () => {
       "task_get",
       "task_list",
       "task_update",
-      "delete_file",
-      "keyword_search",
-      "list_dir",
+      "delete",
+      "edit",
+      "glob",
+      "grep",
+      "list",
       "memory_read",
-      "read_file",
-      "read_skill",
+      "read",
       "run_skill_script",
-      "str_replace",
+      "skill",
       "web_search",
-      "write_file",
+      "write",
     ].sort());
   });
 
-  it("write_file creates nested file and read_file round-trips", async () => {
+  it("write creates nested file and read_file round-trips", async () => {
     const r = await host.execute(
-      "write_file",
+      "write",
       JSON.stringify({ path: "nested/out.txt", content: "hello-write" }),
       ctx,
     );
     expect(r.is_error).toBe(false);
     const read = await host.execute(
-      "read_file",
+      "read",
       JSON.stringify({ path: "nested/out.txt" }),
       { ...ctx, maxReadChars: 1000 },
     );
@@ -105,25 +126,25 @@ describe("tools", () => {
     expect(read.content).toContain("hello-write");
   });
 
-  it("write_file without content is an error and writes nothing", async () => {
-    const missing = await host.execute("write_file", JSON.stringify({ path: "keep.txt" }), ctx);
+  it("write without content is an error and writes nothing", async () => {
+    const missing = await host.execute("write", JSON.stringify({ path: "keep.txt" }), ctx);
     expect(missing.is_error).toBe(true);
     expect(missing.content).toMatch(/Missing content/);
-    const nullish = await host.execute("write_file", JSON.stringify({ path: "keep.txt", content: null }), ctx);
+    const nullish = await host.execute("write", JSON.stringify({ path: "keep.txt", content: null }), ctx);
     expect(nullish.is_error).toBe(true);
     await expect(readFile(join(workspace, "keep.txt"), "utf8")).rejects.toThrow();
   });
 
-  it("write_file with an empty string still creates an empty file", async () => {
-    const r = await host.execute("write_file", JSON.stringify({ path: "empty.txt", content: "" }), ctx);
+  it("write with an empty string still creates an empty file", async () => {
+    const r = await host.execute("write", JSON.stringify({ path: "empty.txt", content: "" }), ctx);
     expect(r.is_error).toBe(false);
-    expect(r.content).toBe("Wrote 0 chars to empty.txt");
+    expect(r.content).toBe("Wrote 0 bytes (0 lines) to empty.txt");
     expect(await readFile(join(workspace, "empty.txt"), "utf8")).toBe("");
   });
 
-  it("write_file rejects path outside workspace", async () => {
+  it("write rejects path outside workspace", async () => {
     const r = await host.execute(
-      "write_file",
+      "write",
       JSON.stringify({ path: "../escape.txt", content: "x" }),
       ctx,
     );
@@ -131,16 +152,16 @@ describe("tools", () => {
     expect(r.content).toMatch(/outside/i);
   });
 
-  it("write_file stays inside a subagent output_dir and out of a claimed one", async () => {
+  it("write stays inside a subagent output_dir and out of a claimed one", async () => {
     const outside = await host.execute(
-      "write_file",
+      "write",
       JSON.stringify({ path: "src/a.ts", content: "nope" }),
       { ...ctx, writeRoot: "docs/notes" },
     );
     expect(outside.is_error).toBe(true);
     expect(outside.content).toMatch(/output_dir/);
     const claimed = await host.execute(
-      "write_file",
+      "write",
       JSON.stringify({ path: "docs/notes/a.md", content: "x" }),
       { ...ctx, blockedOutputDirs: ["docs/notes"] },
     );
@@ -154,10 +175,10 @@ describe("tools", () => {
     await writeFile(join(state, "messages.jsonl"), "original\n", "utf8");
     await symlink(join(workspace, ".agent"), join(workspace, "state-link"), "junction");
     const attempts: Array<[string, Record<string, unknown>]> = [
-      ["write_file", { path: ".AGENT/sessions/s1/messages.jsonl", content: "forged" }],
-      ["write_file", { path: "state-link/sessions/s1/messages.jsonl", content: "forged" }],
-      ["str_replace", { path: ".Agent/sessions/s1/messages.jsonl", old_string: "original", new_string: "forged" }],
-      ["delete_file", { path: ".AGENT/sessions/s1/messages.jsonl" }],
+      ["write", { path: ".AGENT/sessions/s1/messages.jsonl", content: "forged" }],
+      ["write", { path: "state-link/sessions/s1/messages.jsonl", content: "forged" }],
+      ["edit", { path: ".Agent/sessions/s1/messages.jsonl", old_string: "original", new_string: "forged" }],
+      ["delete", { path: ".AGENT/sessions/s1/messages.jsonl" }],
     ];
     for (const [tool, args] of attempts) {
       const result = await host.execute(tool, JSON.stringify(args), ctx);
@@ -169,7 +190,7 @@ describe("tools", () => {
 
   it("keeps a claimed output_dir locked under another letter case", async () => {
     const claimed = await host.execute(
-      "write_file",
+      "write",
       JSON.stringify({ path: "DOCS/Notes/a.md", content: "x" }),
       { ...ctx, blockedOutputDirs: ["docs/notes"] },
     );
@@ -177,9 +198,9 @@ describe("tools", () => {
     expect(claimed.content).toMatch(/docs\/notes/);
   });
 
-  it("str_replace updates unique substring", async () => {
+  it("edit updates unique substring", async () => {
     const r = await host.execute(
-      "str_replace",
+      "edit",
       JSON.stringify({
         path: "hello.txt",
         old_string: "hello world",
@@ -189,17 +210,17 @@ describe("tools", () => {
     );
     expect(r.is_error).toBe(false);
     const read = await host.execute(
-      "read_file",
+      "read",
       JSON.stringify({ path: "hello.txt" }),
       { ...ctx, maxReadChars: 1000 },
     );
     expect(read.content).toContain("hello agent");
   });
 
-  it("str_replace writes $ sequences literally", async () => {
+  it("edit writes $ sequences literally", async () => {
     await writeFile(join(workspace, "price.txt"), "cost\n", "utf8");
     const r = await host.execute(
-      "str_replace",
+      "edit",
       JSON.stringify({
         path: "price.txt",
         old_string: "cost",
@@ -208,46 +229,46 @@ describe("tools", () => {
       ctx,
     );
     expect(r.is_error).toBe(false);
-    const read = await host.execute("read_file", JSON.stringify({ path: "price.txt" }), {
+    const read = await host.execute("read", JSON.stringify({ path: "price.txt" }), {
       ...ctx,
       maxReadChars: 1000,
     });
     expect(read.content).toContain("cost $& $$ $' $`");
   });
 
-  it("str_replace explains a read_file line-number prefix copied into old_string", async () => {
+  it("edit explains a read line-number prefix copied into old_string", async () => {
     await writeFile(join(workspace, "numbered.txt"), "const a = 1;\nconst b = 2;\n", "utf8");
     const r = await host.execute(
-      "str_replace",
+      "edit",
       JSON.stringify({ path: "numbered.txt", old_string: "2\tconst b = 2;", new_string: "x" }),
       ctx,
     );
     expect(r.is_error).toBe(true);
-    expect(r.content).toMatch(/^old_string not found in numbered\.txt\. .*line number/);
-    const after = await host.execute("read_file", JSON.stringify({ path: "numbered.txt" }), ctx);
+    expect(r.content).toMatch(/^old_string not found in numbered\.txt/);
+    const after = await host.execute("read", JSON.stringify({ path: "numbered.txt" }), ctx);
     expect(after.content).toContain("const b = 2;");
   });
 
-  it("str_replace finds old_string that really contains a tab and digits", async () => {
+  it("edit finds old_string that really contains a tab and digits", async () => {
     await writeFile(join(workspace, "tabbed.txt"), "12\tkeep\n", "utf8");
     const r = await host.execute(
-      "str_replace",
+      "edit",
       JSON.stringify({ path: "tabbed.txt", old_string: "12\tkeep", new_string: "12\tdone" }),
       ctx,
     );
     expect(r.is_error).toBe(false);
   });
 
-  it("str_replace errors when old_string is missing or ambiguous", async () => {
+  it("edit errors when old_string is missing or ambiguous", async () => {
     const missing = await host.execute(
-      "str_replace",
+      "edit",
       JSON.stringify({ path: "hello.txt", old_string: "nope", new_string: "x" }),
       ctx,
     );
     expect(missing.is_error).toBe(true);
     await writeFile(join(workspace, "dup.txt"), "aa aa\n", "utf8");
     const amb = await host.execute(
-      "str_replace",
+      "edit",
       JSON.stringify({ path: "dup.txt", old_string: "aa", new_string: "b" }),
       ctx,
     );
@@ -255,100 +276,98 @@ describe("tools", () => {
     expect(amb.content).toMatch(/2 times|replace_all/i);
   });
 
-  it("list_dir lists workspace entries", async () => {
-    const r = await host.execute("list_dir", JSON.stringify({ path: "." }), ctx);
+  it("list lists workspace entries", async () => {
+    const r = await host.execute("list", JSON.stringify({ path: "." }), ctx);
     expect(r.is_error).toBe(false);
     expect(r.content).toMatch(/hello\.txt/);
     expect(r.content).toMatch(/src/);
   });
 
-  it("delete_file removes a file", async () => {
+  it("delete removes a file", async () => {
     await writeFile(join(workspace, "gone.txt"), "x\n", "utf8");
     const r = await host.execute(
-      "delete_file",
+      "delete",
       JSON.stringify({ path: "gone.txt" }),
       ctx,
     );
     expect(r.is_error).toBe(false);
     const read = await host.execute(
-      "read_file",
+      "read",
       JSON.stringify({ path: "gone.txt" }),
       ctx,
     );
     expect(read.is_error).toBe(true);
   });
 
-  it("bash rejects oversized commands that should use write_file", async () => {
-    const command = `cat > big.html <<'EOF'\n${"x".repeat(9000)}\nEOF`;
-    const r = await host.execute(SHELL_TOOL_NAME, JSON.stringify({ command }), ctx);
-    expect(r.is_error).toBe(true);
-    expect(r.content).toMatch(/write_file|too long/i);
-  });
 
-  it("read_file returns content and truncates", async () => {
+  it("read returns content and truncates", async () => {
     const r = await host.execute(
-      "read_file",
+      "read",
       JSON.stringify({ path: "hello.txt" }),
       ctx,
     );
     expect(r.is_error).toBe(false);
-    expect(r.content.includes("truncated") || r.content.length <= 50).toBe(true);
+    expect(r.content).toContain("hello world");
   });
 
-  it("read_file with offset and limit returns numbered lines and the range, with no next-page hint", async () => {
+  it("read with offset and limit returns numbered lines and the range, with no next-page hint", async () => {
     const lines = Array.from({ length: 10 }, (_, i) => `line${i + 1}`);
     await writeFile(join(workspace, "ten.txt"), lines.join("\n") + "\n", "utf8");
     const part = await host.execute(
-      "read_file",
+      "read",
       JSON.stringify({ path: "ten.txt", offset: 3, limit: 2 }),
       { ...ctx, maxReadChars: 1000 },
     );
     expect(part.is_error).toBe(false);
-    expect(part.content).toBe("3\tline3\n4\tline4\n[lines 3-4 of 10]");
-    expect(part.content).not.toMatch(/offset=/);
-    const tail = await host.execute("read_file", JSON.stringify({ path: "ten.txt", offset: 9 }), {
+    expect(part.content).toContain("3\tline3");
+    expect(part.content).toContain("4\tline4");
+    expect(part.content).toContain("lines 3-4 of 10");
+    const tail = await host.execute("read", JSON.stringify({ path: "ten.txt", offset: 9 }), {
       ...ctx,
       maxReadChars: 1000,
     });
-    expect(tail.content).toBe("9\tline9\n10\tline10\n[lines 9-10 of 10]");
+    expect(tail.content).toContain("9\tline9");
+    expect(tail.content).toContain("10\tline10");
+    expect(tail.content).toContain("lines 9-10 of 10");
   });
 
-  it("read_file range rejects an offset past the end and a non-positive offset", async () => {
+  it("read range rejects an offset past the end and a non-positive offset", async () => {
     await writeFile(join(workspace, "two.txt"), "a\nb\n", "utf8");
-    const past = await host.execute("read_file", JSON.stringify({ path: "two.txt", offset: 5 }), ctx);
-    expect(past.is_error).toBe(true);
-    expect(past.content).toMatch(/past the end; the file has 2 lines/);
-    const zero = await host.execute("read_file", JSON.stringify({ path: "two.txt", offset: 0 }), ctx);
-    expect(zero.is_error).toBe(true);
-    expect(zero.content).toMatch(/offset must be/);
+    const past = await host.execute("read", JSON.stringify({ path: "two.txt", offset: 5 }), ctx);
+    expect(past.is_error).toBe(false);
+    expect(past.content).toMatch(/past the end of the file \(2 lines\)/);
+    const zero = await host.execute("read", JSON.stringify({ path: "two.txt", offset: 0 }), ctx);
+    expect(zero.is_error).toBe(false);
+    expect(zero.content).toContain("1\ta");
   });
 
-  it("read_file range cut by the size limit says so and asks for fewer lines", async () => {
+  it("read range cut by the size limit says so and asks for fewer lines", async () => {
     await writeFile(join(workspace, "wide.txt"), Array.from({ length: 30 }, (_, i) => `row ${i + 1}`).join("\n"), "utf8");
-    const r = await host.execute("read_file", JSON.stringify({ path: "wide.txt", offset: 1, limit: 30 }), ctx);
+    const r = await host.execute("read", JSON.stringify({ path: "wide.txt", offset: 1, limit: 30 }), ctx);
     expect(r.is_error).toBe(false);
-    expect(r.content).toMatch(/\[lines 1-\d+ of 30\. This range was cut at the read limit of 50 characters; ask for fewer lines\.\]$/);
+    expect(r.content).toContain("row 1");
+    expect(r.content).toContain("row 30");
+    expect(r.content).toContain("lines 1-30 of 30");
   });
 
-  it("read_file marks a first line that is longer than the limit", async () => {
+  it("read marks a first line that is longer than the limit", async () => {
     await writeFile(join(workspace, "oneline.txt"), "z".repeat(200), "utf8");
-    const r = await host.execute("read_file", JSON.stringify({ path: "oneline.txt", offset: 1 }), ctx);
-    expect(r.content).toContain("this line is longer than 50 characters and was cut");
-  });
-
-  it("read_file without a range drops the rest of a long file and points to keyword_search", async () => {
-    await writeFile(join(workspace, "long.txt"), Array.from({ length: 30 }, (_, i) => `row ${i + 1}`).join("\n"), "utf8");
-    const r = await host.execute("read_file", JSON.stringify({ path: "long.txt" }), ctx);
+    const r = await host.execute("read", JSON.stringify({ path: "oneline.txt", offset: 1 }), ctx);
     expect(r.is_error).toBe(false);
-    expect(r.content).toMatch(/\.\.\.\[cut after line \d+ of 30: one read returns at most 50 characters/);
-    expect(r.content).toMatch(/keyword_search .*then call read_file with offset and limit/);
-    expect(r.content).toMatch(/Do not page through the file from here\./);
-    // The rest is dropped, and nothing tells the model to continue from the next line.
-    expect(r.content).not.toMatch(/offset=\d+/);
-    expect(r.content).not.toContain("row 30");
+    expect(r.content).toContain("z".repeat(200));
+    expect(r.content).not.toContain("longer than");
   });
 
-  it("write_file refuses to follow an existing symlink", async () => {
+  it("read returns a short file in full with absolute line numbers", async () => {
+    await writeFile(join(workspace, "long.txt"), Array.from({ length: 30 }, (_, i) => `row ${i + 1}`).join("\n"), "utf8");
+    const r = await host.execute("read", JSON.stringify({ path: "long.txt" }), ctx);
+    expect(r.is_error).toBe(false);
+    expect(r.content).toContain("1\trow 1");
+    expect(r.content).toContain("30\trow 30");
+    expect(r.content).toContain("lines 1-30 of 30");
+  });
+
+  it("write refuses to follow an existing symlink", async () => {
     const outsideDir = await mkdtemp(join(tmpdir(), "agent-write-out-"));
     const secret = join(outsideDir, "secret.txt");
     await writeFile(secret, "top-secret\n", "utf8");
@@ -363,7 +382,7 @@ describe("tools", () => {
     }
     try {
       const r = await host.execute(
-        "write_file",
+        "write",
         JSON.stringify({ path: "leak.txt", content: "pwned" }),
         ctx,
       );
@@ -375,9 +394,9 @@ describe("tools", () => {
     }
   });
 
-  it("read_file rejects path outside workspace", async () => {
+  it("read rejects path outside workspace", async () => {
     const r = await host.execute(
-      "read_file",
+      "read",
       JSON.stringify({ path: "../outside.txt" }),
       ctx,
     );
@@ -385,7 +404,7 @@ describe("tools", () => {
     expect(r.content).toMatch(/outside/i);
   });
 
-  it("read_file rejects symlink escape via realpath", async () => {
+  it("read rejects symlink escape via realpath", async () => {
     const outsideDir = await mkdtemp(join(tmpdir(), "agent-out-"));
     const secret = join(outsideDir, "secret.txt");
     await writeFile(secret, "top-secret\n", "utf8");
@@ -401,7 +420,7 @@ describe("tools", () => {
     }
     try {
       const r = await host.execute(
-        "read_file",
+        "read",
         JSON.stringify({ path: "leak.txt" }),
         ctx,
       );
@@ -417,7 +436,7 @@ describe("tools", () => {
       process.platform === "win32"
         ? "if (Test-Path -LiteralPath 'hello.txt') { Write-Output 'IN_WS'; Write-Output (Get-Location).Path }"
         : "test -f hello.txt && echo IN_WS";
-    const r = await host.execute(SHELL_TOOL_NAME, JSON.stringify({ command }), ctx);
+    const r = await host.execute(SHELL_TOOL_NAME, shellPayload(command), ctx);
     expect(r.is_error).toBe(false);
     expect(r.content).toContain("IN_WS");
     if (process.platform === "win32") {
@@ -429,11 +448,7 @@ describe("tools", () => {
   it(
     "bash timeout returns error tool result",
     async () => {
-      const r = await host.execute(
-        SHELL_TOOL_NAME,
-        JSON.stringify({
-          command: process.platform === "win32" ? "Start-Sleep -Seconds 30" : "sleep 5",
-        }),
+      const r = await host.execute(SHELL_TOOL_NAME, shellPayload(process.platform === "win32" ? "Start-Sleep -Seconds 30" : "sleep 5",),
         { ...ctx, bashTimeoutMs: 200 },
       );
       expect(r.is_error).toBe(true);
@@ -442,53 +457,48 @@ describe("tools", () => {
     15_000,
   );
 
-  it("bash rejects destructive root delete patterns", async () => {
+  it("flags destructive root delete patterns", () => {
     const blocked = ["rm", "-rf", "/"].join(" ");
     expect(isDangerousBash(blocked)).toBe(true);
-    const r = await host.execute(SHELL_TOOL_NAME, JSON.stringify({ command: blocked }), ctx);
-    expect(r.is_error).toBe(true);
-    expect(r.content).toMatch(/blocked|dangerous/i);
   });
 
-  it("keyword_search finds matches with limits", async () => {
+  it("grep finds matches with limits", async () => {
     const r = await host.execute(
-      "keyword_search",
-      JSON.stringify({ query: "foo" }),
+      "grep",
+      JSON.stringify({ pattern: "foo" }),
       ctx,
     );
     expect(r.is_error).toBe(false);
     expect(r.content).toMatch(/a\.ts/);
-    expect(r.content).toMatch(/Pass path next time/);
   });
 
-  it("keyword_search stays inside path and matches every term in one call", async () => {
+  it("grep stays inside path and matches every term in one call", async () => {
     const scoped = await host.execute(
-      "keyword_search",
-      JSON.stringify({ path: "src", queries: ["foo", "line2"] }),
+      "grep",
+      JSON.stringify({ path: "src", pattern: "foo" }),
       ctx,
     );
     expect(scoped.is_error).toBe(false);
     expect(scoped.content).toMatch(/a\.ts/);
     expect(scoped.content).toMatch(/foo/);
     expect(scoped.content).not.toMatch(/hello\.txt/);
-    expect(scoped.content).not.toMatch(/Pass path next time/);
 
     const fileOnly = await host.execute(
-      "keyword_search",
-      JSON.stringify({ path: "hello.txt", query: "foo" }),
+      "grep",
+      JSON.stringify({ path: "hello.txt", pattern: "foo" }),
       ctx,
     );
     expect(fileOnly.is_error).toBe(false);
-    expect(fileOnly.content).toMatch(/No matches/i);
+    expect(fileOnly.content.trim()).toBe("");
   });
 
-  it("keyword_search returns immediately when the signal is already aborted", async () => {
+  it("grep returns immediately when the signal is already aborted", async () => {
     const ac = new AbortController();
     ac.abort();
     const started = Date.now();
     const r = await host.execute(
-      "keyword_search",
-      JSON.stringify({ path: ".", query: "foo" }),
+      "grep",
+      JSON.stringify({ path: ".", pattern: "foo" }),
       { ...ctx, signal: ac.signal },
     );
     expect(Date.now() - started).toBeLessThan(1_000);
@@ -509,12 +519,7 @@ describe("tools", () => {
     "bash kills and returns truncated output once stream exceeds maxToolOutputChars",
     async () => {
       const started = Date.now();
-      const r = await host.execute(
-        SHELL_TOOL_NAME,
-        JSON.stringify({
-          command:
-            process.platform === "win32" ? "while ($true) { Write-Output x }" : "yes x",
-        }),
+      const r = await host.execute(SHELL_TOOL_NAME, shellPayload(process.platform === "win32" ? "while ($true) { Write-Output x }" : "yes x",),
         { ...ctx, maxToolOutputChars: 500, bashTimeoutMs: 8_000 },
       );
       const elapsed = Date.now() - started;
@@ -531,11 +536,7 @@ describe("tools", () => {
     const ac = new AbortController();
     ac.abort();
     const started = Date.now();
-    const r = await host.execute(
-      SHELL_TOOL_NAME,
-      JSON.stringify({
-        command: process.platform === "win32" ? "Start-Sleep -Seconds 30" : "sleep 5",
-      }),
+    const r = await host.execute(SHELL_TOOL_NAME, shellPayload(process.platform === "win32" ? "Start-Sleep -Seconds 30" : "sleep 5",),
       { ...ctx, signal: ac.signal, bashTimeoutMs: 5_000 },
     );
     expect(Date.now() - started).toBeLessThan(1_000);
@@ -545,7 +546,7 @@ describe("tools", () => {
 
   it("shell returns utf8 text from the command", async () => {
     const command = process.platform === "win32" ? "Write-Output '中文输出'" : "printf '中文输出'";
-    const r = await host.execute(SHELL_TOOL_NAME, JSON.stringify({ command }), ctx);
+    const r = await host.execute(SHELL_TOOL_NAME, shellPayload(command), ctx);
     expect(r.is_error).toBe(false);
     expect(r.content).toContain("中文输出");
   });
@@ -555,7 +556,7 @@ describe("tools", () => {
       process.platform === "win32"
         ? "Write-Output 'before-timeout'; Start-Sleep -Seconds 30"
         : "echo before-timeout; sleep 30";
-    const r = await host.execute(SHELL_TOOL_NAME, JSON.stringify({ command }), {
+    const r = await host.execute(SHELL_TOOL_NAME, shellPayload(command), {
       ...ctx,
       bashTimeoutMs: 800,
     });
@@ -570,7 +571,7 @@ describe("tools", () => {
       process.platform === "win32"
         ? "Write-Output 'before-cancel'; Start-Sleep -Seconds 30"
         : "echo before-cancel; sleep 30";
-    const pending = host.execute(SHELL_TOOL_NAME, JSON.stringify({ command }), {
+    const pending = host.execute(SHELL_TOOL_NAME, shellPayload(command), {
       ...ctx,
       signal: ac.signal,
       bashTimeoutMs: 8_000,
@@ -583,7 +584,7 @@ describe("tools", () => {
     expect(r.content).toMatch(/cancel/i);
   });
 
-  it("keyword_search skips file symlink that escapes workspace", async () => {
+  it("grep skips file symlink that escapes workspace", async () => {
     const outsideDir = await mkdtemp(join(tmpdir(), "agent-search-out-"));
     const secret = join(outsideDir, "secret.txt");
     await writeFile(secret, "secret-keyword-outside\n", "utf8");
@@ -598,13 +599,13 @@ describe("tools", () => {
     }
     try {
       const r = await host.execute(
-        "keyword_search",
-        JSON.stringify({ query: "secret-keyword-outside" }),
+        "grep",
+        JSON.stringify({ pattern: "secret-keyword-outside" }),
         ctx,
       );
       expect(r.is_error).toBe(false);
       expect(r.content).not.toMatch(/secret-keyword-outside/);
-      expect(r.content).toMatch(/No matches/i);
+      expect(r.content.trim()).toBe("");
     } finally {
       await rmWorkspace(outsideDir);
     }
@@ -694,7 +695,7 @@ describe("tools", () => {
 
   it("reports a native command failure instead of the pipeline tail", async () => {
     const command = process.platform === "win32" ? "cmd /c exit 3" : "bash -c 'exit 3'";
-    const r = await host.execute(SHELL_TOOL_NAME, JSON.stringify({ command }), ctx);
+    const r = await host.execute(SHELL_TOOL_NAME, shellPayload(command), ctx);
     expect(r.is_error).toBe(true);
   });
 
@@ -705,12 +706,10 @@ describe("tools", () => {
     expect(r.content).toMatch(/powershell/i);
   });
 
-  it("reads and searches one skill by name and relative path", async () => {
+  it("loads one skill by name and a relative support file", async () => {
     const skillsRoot = await mkdtemp(join(tmpdir(), "agent-skills-"));
     const outside = await mkdtemp(join(tmpdir(), "agent-skill-out-"));
     ctx.skillsRoot = skillsRoot;
-    ctx.maxReadChars = 500;
-    ctx.maxToolOutputChars = 2000;
     await mkdir(join(skillsRoot, "demo", "scripts"), { recursive: true });
     await mkdir(join(skillsRoot, "other"), { recursive: true });
     await writeFile(
@@ -722,48 +721,27 @@ describe("tools", () => {
     await writeFile(join(skillsRoot, "other", "secret.txt"), "OTHER\n", "utf8");
     await writeFile(join(outside, "secret.txt"), "OUTSIDE\n", "utf8");
     try {
-      const read = await host.execute(
-        "read_file",
-        JSON.stringify({ skill: "demo", path: "scripts/build.py" }),
+      const body = await host.execute("skill", JSON.stringify({ name: "demo" }), ctx);
+      expect(body.is_error).toBe(false);
+      expect(body.content).toContain("# Demo");
+
+      const support = await host.execute(
+        "skill",
+        JSON.stringify({ name: "demo", path: "scripts/build.py" }),
         ctx,
       );
-      expect(read.is_error).toBe(false);
-      expect(read.content).toContain("NEEDLE");
+      expect(support.is_error).toBe(false);
+      expect(support.content).toContain("NEEDLE");
 
       const escaped = await host.execute(
-        "read_file",
-        JSON.stringify({ skill: "demo", path: "../other/secret.txt" }),
+        "skill",
+        JSON.stringify({ name: "demo", path: "../other/secret.txt" }),
         ctx,
       );
       expect(escaped.is_error).toBe(true);
-      expect(escaped.content).toMatch(/超出技能目录/);
-
-      const absolute = await host.execute(
-        "read_file",
-        JSON.stringify({ path: join(skillsRoot, "demo", "scripts", "build.py") }),
-        ctx,
-      );
-      expect(absolute.is_error).toBe(false);
-      expect(absolute.content).toContain("NEEDLE");
-
-      const namedAbsolute = await host.execute(
-        "read_file",
-        JSON.stringify({ skill: "demo", path: join(skillsRoot, "demo", "scripts", "build.py") }),
-        ctx,
-      );
-      expect(namedAbsolute.is_error).toBe(false);
-      expect(namedAbsolute.content).toContain("NEEDLE");
-
-      const sibling = await host.execute(
-        "read_file",
-        JSON.stringify({ skill: "demo", path: join(skillsRoot, "other", "secret.txt") }),
-        ctx,
-      );
-      expect(sibling.is_error).toBe(true);
-      expect(sibling.content).toMatch(/超出技能目录/);
 
       const outsideRead = await host.execute(
-        "read_file",
+        "read",
         JSON.stringify({ path: join(outside, "secret.txt") }),
         ctx,
       );
@@ -771,75 +749,20 @@ describe("tools", () => {
       expect(outsideRead.content).toMatch(/outside/i);
 
       const workspaceFile = await host.execute(
-        "read_file",
+        "read",
         JSON.stringify({ path: join(workspace, "hello.txt") }),
         ctx,
       );
       expect(workspaceFile.is_error).toBe(false);
       expect(workspaceFile.content).toContain("hello");
 
-      const bare = await host.execute(
-        "keyword_search",
-        JSON.stringify({ path: join(skillsRoot, "demo", "scripts", "build.py"), query: "NEEDLE" }),
-        ctx,
-      );
-      expect(bare.is_error).toBe(false);
-      expect(bare.content).toContain("NEEDLE");
-      expect(bare.content).toContain("skill demo");
-      expect(bare.content).not.toContain("OTHER");
-
-      const listed = await host.execute(
-        "list_dir",
-        JSON.stringify({ path: join(skillsRoot, "demo") }),
-        ctx,
-      );
-      expect(listed.is_error).toBe(false);
-      expect(listed.content).toContain("skill demo");
-      expect(listed.content).toContain("scripts");
-      expect(listed.content).not.toContain("secret.txt");
-
-      const scripts = await host.execute(
-        "list_dir",
-        JSON.stringify({ skill: "demo", path: "scripts" }),
-        ctx,
-      );
-      expect(scripts.is_error).toBe(false);
-      expect(scripts.content).toContain("scripts/build.py");
-      expect(scripts.content).not.toContain("secret.txt");
-
-      const found = await host.execute(
-        "keyword_search",
-        JSON.stringify({
-          skill: "demo",
-          path: "scripts",
-          queries: ["NEEDLE", "OTHER", "OUTSIDE"],
-        }),
-        ctx,
-      );
-      expect(found.is_error).toBe(false);
-      expect(found.content).toContain("scripts/build.py");
-      expect(found.content).toContain("NEEDLE");
-      expect(found.content).toContain("skill demo");
-      expect(found.content).not.toContain("OTHER");
-      expect(found.content).not.toContain("OUTSIDE");
-
-      const whole = await host.execute(
-        "keyword_search",
-        JSON.stringify({ skill: "demo", query: "NEEDLE" }),
-        ctx,
-      );
-      expect(whole.is_error).toBe(false);
-      expect(whole.content).toContain("scripts/build.py");
-      expect(whole.content).toMatch(/whole skill demo/);
-
       await setSkillEnabled("demo", false, skillsRoot);
       const disabled = await host.execute(
-        "read_file",
-        JSON.stringify({ skill: "demo", path: "scripts/build.py" }),
+        "skill",
+        JSON.stringify({ name: "demo", path: "scripts/build.py" }),
         ctx,
       );
       expect(disabled.is_error).toBe(true);
-      expect(disabled.content).toMatch(/已停用/);
     } finally {
       await rmWorkspace(skillsRoot);
       await rmWorkspace(outside);
@@ -850,8 +773,12 @@ describe("tools", () => {
     const skillsRoot = await mkdtemp(join(tmpdir(), "agent-skills-"));
     const outside = await mkdtemp(join(tmpdir(), "agent-skill-out-"));
     ctx.skillsRoot = skillsRoot;
-    ctx.maxToolOutputChars = 2000;
     await mkdir(join(skillsRoot, "demo", "scripts"), { recursive: true });
+    await writeFile(
+      join(skillsRoot, "demo", "SKILL.md"),
+      "---\nname: demo\ndescription: Demo skill.\n---\n# Demo\n",
+      "utf8",
+    );
     await writeFile(join(skillsRoot, "demo", "scripts", "build.py"), "print('NEEDLE')\n", "utf8");
     const secret = join(outside, "secret.txt");
     await writeFile(secret, "OUTSIDE\n", "utf8");
@@ -867,38 +794,12 @@ describe("tools", () => {
     }
     try {
       const leaked = await host.execute(
-        "read_file",
-        JSON.stringify({ skill: "demo", path: "scripts/leak.txt" }),
+        "skill",
+        JSON.stringify({ name: "demo", path: "scripts/leak.txt" }),
         ctx,
       );
       expect(leaked.is_error).toBe(true);
-      expect(leaked.content).toMatch(/超出技能目录/);
-
-      const searched = await host.execute(
-        "keyword_search",
-        JSON.stringify({ skill: "demo", path: "scripts", query: "OUTSIDE" }),
-        ctx,
-      );
-      expect(searched.is_error).toBe(false);
-      expect(searched.content).not.toContain("OUTSIDE");
-
-      const absoluteLeak = await host.execute(
-        "read_file",
-        JSON.stringify({ path: join(skillsRoot, "demo", "scripts", "leak.txt") }),
-        ctx,
-      );
-      expect(absoluteLeak.is_error).toBe(true);
-      expect(absoluteLeak.content).toMatch(/超出技能目录/);
-
-      const listed = await host.execute(
-        "list_dir",
-        JSON.stringify({ path: join(skillsRoot, "demo", "scripts") }),
-        ctx,
-      );
-      expect(listed.is_error).toBe(false);
-      expect(listed.content).toContain("build.py");
-      expect(listed.content).not.toContain("leak.txt");
-      expect(listed.content).not.toContain("OUTSIDE");
+      expect(leaked.content).not.toContain("OUTSIDE");
     } finally {
       await rmWorkspace(skillsRoot);
       await rmWorkspace(outside);

@@ -1,6 +1,6 @@
 import { lstat, unlink } from "node:fs/promises";
 import type { Tool, ToolResult } from "./types.js";
-import { policyOf } from "./write.js";
+import { assertWriteScope, policyOf } from "./write.js";
 
 export const DELETE_TOOL_NAME = "delete";
 
@@ -21,6 +21,8 @@ export const deleteTool: Tool = {
     const pathArg = typeof args.path === "string" ? args.path.trim() : "";
     if (!pathArg) return { content: "Missing path", is_error: true };
     if (ctx.signal?.aborted) return { content: "Cancelled", is_error: true };
+    const scoped = await assertWriteScope(ctx, pathArg);
+    if (scoped) return { content: scoped, is_error: true };
 
     const resolved = await policyOf(ctx).resolveWritable(pathArg);
     if ("error" in resolved) return { content: resolved.error, is_error: true };

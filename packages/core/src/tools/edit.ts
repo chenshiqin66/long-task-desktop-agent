@@ -4,6 +4,7 @@ import {
   WRITE_MAX_CHARS,
   atomicWriteFile,
   countLines,
+  assertWriteScope,
   policyOf,
 } from "./write.js";
 
@@ -32,6 +33,8 @@ export const editTool: Tool = {
     }
     if (args.new_string == null) return { content: "Missing new_string", is_error: true };
     if (ctx.signal?.aborted) return { content: "Cancelled", is_error: true };
+    const scoped = await assertWriteScope(ctx, pathArg);
+    if (scoped) return { content: scoped, is_error: true };
     const oldString = args.old_string;
     const newString = String(args.new_string);
 

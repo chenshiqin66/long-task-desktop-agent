@@ -478,7 +478,7 @@ async function trace(
 }
 
 function noteFile(files: string[], tc: ToolCall): void {
-  if (tc.function.name !== "write_file" && tc.function.name !== "str_replace" && tc.function.name !== "delete_file") {
+  if (tc.function.name !== "write" && tc.function.name !== "edit" && tc.function.name !== "delete") {
     return;
   }
   try {

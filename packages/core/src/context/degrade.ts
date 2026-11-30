@@ -130,7 +130,7 @@ export async function runFourLayerDegradation(input: DegradeInput): Promise<Degr
       offloadIndices: offloadSet,
       rawIndex: (i) => sourceBefore[i] ?? -1,
       heading: "Overflow: history moved out",
-      note: `较早的会话内容已外置到 ${manifestPath}。需要时用 read_file 读取清单或其中文件；不要假设这里仍能看到全文。`,
+      note: `较早的会话内容已外置到 ${manifestPath}。需要时用 read 读取清单或其中文件；不要假设这里仍能看到全文。`,
     });
     reportOffloaded(input, original, result.offloadedIndices, sourceBefore);
     messages = result.messages;
@@ -299,7 +299,7 @@ function reportForced(
   raw: Message | undefined,
   level: "summary" | "stub",
 ): void {
-  if (!input.retention || message.role !== "tool" || message.name !== "read_file") return;
+  if (!input.retention || message.role !== "tool" || message.name !== "read") return;
   if (!raw) return;
   const target = readTargetFromArguments(raw.tool_call_arguments);
   if (!target) return;
@@ -315,7 +315,7 @@ function reportOffloaded(
   if (!input.retention) return;
   for (const index of indices) {
     const message = messagesBefore[index];
-    if (!message || message.role !== "tool" || message.name !== "read_file") continue;
+    if (!message || message.role !== "tool" || message.name !== "read") continue;
     const rawIndex = source[index];
     const raw = rawIndex == null || rawIndex < 0 ? undefined : input.rawMessages[rawIndex];
     if (!raw) continue;

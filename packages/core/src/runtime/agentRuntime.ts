@@ -115,7 +115,8 @@ import {
   type ReadThrashDetector,
   type ThrashStop,
 } from "./readThrash.js";
-import { READ_FILE_TOOL_NAME } from "../tools/readFile.js";
+import { READ_TOOL_NAME } from "../tools/read.js";
+import { createPathPolicy, type PathPolicy } from "../pathPolicy.js";
 import {
   SYNTHETIC_INTERRUPTED_TOOL,
   canAppendToolRepair,
@@ -332,6 +333,7 @@ export class AgentRuntime {
   private readonly config: AgentConfig;
   private readonly systemPrompt: string;
   private readonly workspacePath: string;
+  private readonly pathPolicy: PathPolicy;
   private readonly permissions: PermissionGate;
   private readonly asks: AskGate;
   private readonly calibration: CalibrationStore;
@@ -420,6 +422,7 @@ export class AgentRuntime {
     calibration?: CalibrationStore;
   }) {
     this.workspacePath = opts.workspacePath;
+    this.pathPolicy = createPathPolicy({ workspacePath: opts.workspacePath });
     this.config = opts.config;
     this.provider = opts.provider;
     this.systemPrompt = opts.systemPrompt ?? buildDefaultSystemPrompt(opts.workspacePath);
@@ -439,20 +442,20 @@ export class AgentRuntime {
     this.readThrash = createReadThrashDetector();
     this.retention = {
       onElided: (toolName, target, _callId, turnId, reason) => {
-        if (toolName !== READ_FILE_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
+        if (toolName !== READ_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
         if (reason !== "stale") return;
         this.readGuard.ledger.onElided(readTargetKey(target));
       },
       onDropped: (toolName, target, _callId, turnId) => {
-        if (toolName !== READ_FILE_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
+        if (toolName !== READ_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
         this.readGuard.ledger.onDropped(readTargetKey(target));
       },
       onForcedSummary: (toolName, target, _callId, turnId) => {
-        if (toolName !== READ_FILE_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
+        if (toolName !== READ_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
         this.readGuard.ledger.onElided(readTargetKey(target));
       },
       onOffloaded: (toolName, target, turnId) => {
-        if (toolName !== READ_FILE_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
+        if (toolName !== READ_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
         this.readGuard.ledger.onOffloaded(readTargetKey(target));
       },
     };
@@ -2526,7 +2529,7 @@ export class AgentRuntime {
     if (pre.warn) result.content += `\n${pre.warn}`;
     if (
       !result.is_error &&
-      (tc.function.name === "write_file" || tc.function.name === "str_replace")
+      (tc.function.name === "write" || tc.function.name === "edit")
     ) {
       const target = readTargetFromArguments(tc.function.arguments);
       if (target) {
@@ -2550,7 +2553,7 @@ export class AgentRuntime {
   }
 
   private readPreflight(tc: ToolCall, step: number): ReadPreflight {
-    if (tc.function.name !== READ_FILE_TOOL_NAME) return { allow: true };
+    if (tc.function.name !== READ_TOOL_NAME) return { allow: true };
     const target = readTargetFromArguments(tc.function.arguments);
     if (!target) return { allow: true };
     let args: { offset?: unknown; limit?: unknown };
@@ -2759,6 +2762,8 @@ export class AgentRuntime {
   private toolContext(sessionId: string): ToolContext {
     return {
       workspacePath: this.workspacePath,
+      pathPolicy: this.pathPolicy,
+      additionalRoots: undefined,
       signal: this.abort!.signal,
       bashTimeoutMs: this.config.bashTimeoutMs,
       maxToolOutputChars: this.config.maxToolOutputChars,

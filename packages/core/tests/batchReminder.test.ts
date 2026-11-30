@@ -60,12 +60,12 @@ describe("batching reminder in the runtime", () => {
         systems.push(systemText(req));
         // Replies 1-4: one call each. Reply 5: two calls. Then plain text.
         if (requests <= BATCH_REMINDER_AFTER) {
-          return chunks([callChunk(`c${requests}`, "read_file", { path: `a${requests}.txt` })]);
+          return chunks([callChunk(`c${requests}`, "read", { path: `a${requests}.txt` })]);
         }
         if (requests === BATCH_REMINDER_AFTER + 1) {
           return chunks([
-            callChunk("p1", "read_file", { path: "a6.txt" }),
-            callChunk("p2", "read_file", { path: "a7.txt" }),
+            callChunk("p1", "read", { path: "a6.txt" }),
+            callChunk("p2", "read", { path: "a7.txt" }),
           ]);
         }
         return chunks([{ type: "text", text: "done" }]);
@@ -89,7 +89,7 @@ describe("batching reminder in the runtime", () => {
       chatStream() {
         requests += 1;
         if (requests <= BATCH_REMINDER_AFTER + 1) {
-          return chunks([callChunk(`c${requests}`, "read_file", { path: `a${requests}.txt` })]);
+          return chunks([callChunk(`c${requests}`, "read", { path: `a${requests}.txt` })]);
         }
         return chunks([{ type: "text", text: "done" }]);
       },

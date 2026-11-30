@@ -562,10 +562,11 @@ export function classifyBashCommand(command: string): PolicyVerdict {
 
 /** Tools that only read. Calls to these may run at the same time when they sit next to each other in one response. */
 const PARALLEL_READ_TOOLS = new Set([
-  "read_file",
-  "list_dir",
-  "keyword_search",
-  "read_skill",
+  "read",
+  "list",
+  "glob",
+  "grep",
+  "skill",
   "web_search",
   "memory_read",
 ]);
@@ -576,7 +577,7 @@ const PARALLEL_READ_TOOLS = new Set([
  */
 export function isParallelReadCall(toolName: string, argsJson: string): boolean {
   if (PARALLEL_READ_TOOLS.has(toolName)) return true;
-  if (toolName === "bash" || toolName === "powershell") {
+  if (toolName === "shell") {
     return classifyToolCall(toolName, argsJson).risk === "read";
   }
   return false;
@@ -610,16 +611,17 @@ export function classifyToolCall(
     return { risk: "write", summary: `Needs confirmation: ${label.slice(0, 160)}` };
   }
   if (
-    toolName === "read_file" ||
-    toolName === "list_dir" ||
-    toolName === "keyword_search" ||
+    toolName === "read" ||
+    toolName === "list" ||
+    toolName === "glob" ||
+    toolName === "grep" ||
     toolName === "web_search" ||
-    toolName === "read_skill" ||
+    toolName === "skill" ||
     toolName === "memory_read"
   ) {
     return { risk: "read", summary: `Auto-allow ${toolName}` };
   }
-  if (toolName === "bash" || toolName === "powershell") {
+  if (toolName === "shell") {
     let command = "";
     try {
       const args = argsJson ? (JSON.parse(argsJson) as { command?: unknown }) : {};
@@ -641,7 +643,7 @@ export function classifyToolCall(
     }
     return { risk: "write", summary: `Needs confirmation: ${label.slice(0, 160)}` };
   }
-  if (toolName === "write_file" || toolName === "str_replace" || toolName === "delete_file") {
+  if (toolName === "write" || toolName === "edit" || toolName === "delete") {
     let path = "";
     try {
       const args = argsJson ? (JSON.parse(argsJson) as { path?: unknown }) : {};

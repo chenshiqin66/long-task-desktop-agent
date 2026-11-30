@@ -1,10 +1,10 @@
 /** Built-in tools that survive the minimal and no-tools recovery passes. */
 export const MINIMAL_TOOL_NAMES = [
-  "read_file",
-  "keyword_search",
-  "list_dir",
-  "write_file",
-  "str_replace",
+  "read",
+  "grep",
+  "list",
+  "write",
+  "edit",
 ] as const;
 
 export interface MinimalPromptInput {
@@ -19,7 +19,7 @@ export function minimalSystemPrompt(opts: MinimalPromptInput): string {
     "You are a coding agent continuing a long task.",
     "Context is in minimal mode: earlier history and large tool results were moved out of this request.",
     `The full material is under ${opts.manifestPath}. Read the manifest first when you need earlier work.`,
-    "Use read_file with a small offset/limit or keyword_search; write conclusions to a note instead of keeping text in the conversation.",
+    "Use read with a small offset/limit or grep; write conclusions to a note instead of keeping text in the conversation.",
     "Do not invent facts that are not in the files or the excerpt below. If the task cannot continue without missing content, say exactly what is missing.",
   ];
   if (opts.removedTools?.length) {
