@@ -47,7 +47,7 @@ describe("repairToolCallPairs", () => {
         role: "assistant",
         content: "",
         turn_id: "t1",
-        tool_calls: [tc("call_1", "write_file")],
+        tool_calls: [tc("call_1", "write")],
       }),
       msg({ id: "u2", role: "user", content: "continue", turn_id: "t2" }),
     ];

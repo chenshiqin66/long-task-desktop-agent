@@ -12,8 +12,8 @@
 
 | 类型 | 能做什么 | 回合上限 |
 | --- | --- | --- |
-| `explore` | 不写工作区文件：`list_dir`、`read_file`、`keyword_search`、`web_search`、`read_skill`，加上清单的 `task_list`、`task_get`、`claim_task`、`complete_task`。不接受 `output_dir` | 8 |
-| `worker` | 上面这些，再加 `write_file`、`str_replace`、`delete_file`，写入只能落在 `output_dir` 里 | 16 |
+| `explore` | 不写工作区文件：`list`、`read`、`grep`、`web_search`、`skill`，加上清单的 `task_list`、`task_get`、`claim_task`、`complete_task`。不接受 `output_dir` | 8 |
+| `worker` | 上面这些，再加 `write`、`edit`、`delete`，写入只能落在 `output_dir` 里 | 16 |
 
 两种都不能跑 shell、不能调用 `mcp__` 工具、不能 `ask_user`、不能再派 `subagent`、不能跑 `run_skill_script`，也不能创建、修改或删除任务，只能领取和完成。任务正文里再写一份工具清单不会生效，选类型就是选工具：子代理调用子集以外的工具时，宿主返回一条错误结果，循环继续。`subagent` 和 `ask_user` 也是这条，要求子代理把问题或结果写进最终回执。
 
@@ -56,7 +56,7 @@
 
 ### 为什么放在会话里
 
-多步、且后面依赖前面的工作，记在本会话的 `.agent/sessions/{id}/tasks/` 下，一个任务一个 JSON。不放在项目根，是为了不被两个会话共用，也不被 `write_file` 直接改掉。`list_dir` 和 `keyword_search` 本来就跳过 `.agent`。
+多步、且后面依赖前面的工作，记在本会话的 `.agent/sessions/{id}/tasks/` 下，一个任务一个 JSON。不放在项目根，是为了不被两个会话共用，也不被 `write` 直接改掉。`list` 和 `grep` 本来就跳过 `.agent`。
 
 编号从 `1` 起，删掉也不复用，所以对话里说的「#2」不会在删除之后指到另一件事。新编号取三处的最大值再加 1：`.highwatermark`、能读出来的任务编号、读不出来的文件名里的编号。坏文件占着的号不会被新任务盖掉。
 
@@ -75,7 +75,7 @@
 
 父会话省略 `owner` 时记成 `main`。子代理省略时记成它自己的 `subagent_…`，不能改成 `main`。字段上限：标题 200 字，说明 8000 字，`owner` 120 字。
 
-父会话自己开始干活（shell、写文件、MCP 工具、技能脚本）时，如果当前正好有且仅有一条可以领取的 `pending` 任务，runtime 会自动以 `main` 领取，不必等模型先调用 `claim_task`。已经由 `main` 领取过的，再调用 `claim_task` 仍然成功。只读查看（`read_file`、`list_dir`、搜索等）不会自动领取。可领取的任务多于一条时不猜测。派给子代理时仍用 `task_id`，由 runtime 以子代理身份领取。
+父会话自己开始干活（shell、写文件、MCP 工具、技能脚本）时，如果当前正好有且仅有一条可以领取的 `pending` 任务，runtime 会自动以 `main` 领取，不必等模型先调用 `claim_task`。已经由 `main` 领取过的，再调用 `claim_task` 仍然成功。只读查看（`read`、`list`、搜索等）不会自动领取。可领取的任务多于一条时不猜测。派给子代理时仍用 `task_id`，由 runtime 以子代理身份领取。
 
 ### 把任务交给子代理
 

@@ -84,14 +84,14 @@ describe("subagent definitions", () => {
   });
 
   it("keeps explore inside the ceiling and gives worker the write tools", () => {
-    expect(toolsForSubagent("explore")).not.toContain("write_file");
+    expect(toolsForSubagent("explore")).not.toContain("write");
     expect(toolsForSubagent("explore")).not.toContain("subagent");
     expect(toolsForSubagent("worker")).toContain("claim_task");
     expect(toolsForSubagent("explore")).toContain("complete_task");
     expect(toolsForSubagent("explore")).not.toContain("task_create");
     expect(toolsForSubagent("worker")).not.toContain("task_update");
     expect(toolsForSubagent("worker")).not.toContain("task_delete");
-    expect(toolsForSubagent("worker")).toContain("write_file");
+    expect(toolsForSubagent("worker")).toContain("write");
     expect(toolsForSubagent("worker")).not.toContain(SHELL_TOOL_NAME);
     expect(parseAgentCall(JSON.stringify({ description: "find auth", subagent_type: "explore", task: "where is login" })).ok).toBe(
       true,
@@ -190,7 +190,7 @@ describe("AgentRuntime subagents", () => {
       session_id: sessionId,
       turn_id: "turn_1",
       role: "tool",
-      name: "read_file",
+      name: "read",
       content: "from the old directory",
       tool_call_id: "tc_old",
       created_at: base.created_at,
@@ -248,10 +248,11 @@ describe("AgentRuntime subagents", () => {
           expect(toolNames(req)).toEqual([
             "claim_task",
             "complete_task",
-            "keyword_search",
-            "list_dir",
-            "read_file",
-            "read_skill",
+            "glob",
+            "grep",
+            "list",
+            "read",
+            "skill",
             "task_get",
             "task_list",
             "web_search",
@@ -263,7 +264,7 @@ describe("AgentRuntime subagents", () => {
             inflight -= 1;
             const read = req.messages.some((message) => message.role === "tool");
             if (!read) {
-              yield callChunk("read_secret", "read_file", { path: "secret.txt" });
+              yield callChunk("read_secret", "read", { path: "secret.txt" });
               return;
             }
             yield textChunk("the file exists");
@@ -306,7 +307,7 @@ describe("AgentRuntime subagents", () => {
       (event) =>
         event.type === "tool_call" &&
         event.parent_tool_call_id &&
-        event.tool_call.function.name === "read_file",
+        event.tool_call.function.name === "read",
     );
     expect(childReads).toHaveLength(2);
     expect(new Set(childReads.map((event) => (event.type === "tool_call" ? event.parent_tool_call_id : "")))).toEqual(
@@ -319,7 +320,7 @@ describe("AgentRuntime subagents", () => {
     );
     expect(turns.size).toBe(1);
     const stored = await listSubagentToolRows(workspace, meta.session_id);
-    expect(stored.filter((row) => row.name === "read_file")).toHaveLength(2);
+    expect(stored.filter((row) => row.name === "read")).toHaveLength(2);
     expect(stored.every((row) => row.parent_tool_call_id === "a1" || row.parent_tool_call_id === "a2")).toBe(
       true,
     );
@@ -357,7 +358,7 @@ describe("AgentRuntime subagents", () => {
         const system = systemText(req);
         if (system.includes("You are a worker subagent")) {
           expect(system).toContain(`${WORKER_TOOL_ROUNDS} tool rounds`);
-          expect(toolNames(req)).toContain("write_file");
+          expect(toolNames(req)).toContain("write");
           expect(toolNames(req)).not.toContain("subagent");
           expect(toolNames(req)).not.toContain(SHELL_TOOL_NAME);
           expect(toolNames(req)).not.toContain("ask_user");
@@ -366,8 +367,8 @@ describe("AgentRuntime subagents", () => {
           const wrote = req.messages.some((message) => message.role === "tool");
           if (!wrote) {
             return chunks([
-              callChunk("w1", "write_file", { path: "docs/notes/note.md", content: "SECRET_BODY" }),
-              callChunk("w2", "write_file", { path: "src/evil.md", content: "nope" }),
+              callChunk("w1", "write", { path: "docs/notes/note.md", content: "SECRET_BODY" }),
+              callChunk("w2", "write", { path: "src/evil.md", content: "nope" }),
             ]);
           }
           return chunks([textChunk("Wrote note.md. One section.")]);
@@ -381,7 +382,7 @@ describe("AgentRuntime subagents", () => {
               task: "Write docs/notes/note.md. Do not write anywhere else.",
               output_dir: "docs/notes",
             }),
-            callChunk("parent_write", "write_file", {
+            callChunk("parent_write", "write", {
               path: "docs/notes/extra.md",
               content: "clobber",
             }),
@@ -456,7 +457,7 @@ describe("AgentRuntime subagents", () => {
       chatStream(req) {
         if (systemText(req).includes("You are an explore subagent")) {
           childCalls += 1;
-          return chunks([callChunk(`c${childCalls}`, "list_dir", { path: "." })]);
+          return chunks([callChunk(`c${childCalls}`, "list", { path: "." })]);
         }
         parentCalls += 1;
         if (parentCalls === 1) {
@@ -479,7 +480,7 @@ describe("AgentRuntime subagents", () => {
 
     expect(childCalls).toBe(EXPLORE_TOOL_ROUNDS + 1);
     const rows = await listSubagentToolRows(workspace, meta.session_id);
-    const listed = rows.filter((row) => row.name === "list_dir");
+    const listed = rows.filter((row) => row.name === "list");
     expect(listed).toHaveLength(EXPLORE_TOOL_ROUNDS + 1);
     expect(listed[0]?.content).toContain(`Tool rounds left: ${EXPLORE_TOOL_ROUNDS - 1} of ${EXPLORE_TOOL_ROUNDS}`);
     expect(listed[EXPLORE_TOOL_ROUNDS - 1]?.content).toContain("Tool rounds left: 0 of");

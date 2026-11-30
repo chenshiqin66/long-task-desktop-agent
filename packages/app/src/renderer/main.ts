@@ -5944,6 +5944,18 @@ window.agent.onEvent((e) => {
       void refreshSessions();
       return;
     }
+    if (e.type === "context_warning") {
+      if (onScreen) {
+        const text =
+          e.code === "compact_thrash"
+            ? "上下文反复回填，已改用确定性裁剪"
+            : typeof e.message === "string"
+              ? e.message
+              : "";
+        if (text) showToast(text, 4000);
+      }
+      return;
+    }
     const decision = decideEvent(run.gate, onScreen ? currentSessionId : null, e);
     run.gate = decision.next;
     if (!decision.paint && !decision.keep && !decision.stashFor) return;

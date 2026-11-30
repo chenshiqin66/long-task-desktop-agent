@@ -247,7 +247,7 @@ export async function offloadMessages(input: OffloadInput): Promise<OffloadResul
       : []),
     "",
     "## How to read",
-    "Use read_file with offset/limit for a range, or keyword_search for a term.",
+    "Use read with offset/limit for a range, or grep for a term.",
     "Do not reload the whole file when a range is enough.",
     "",
   ].join("\n");

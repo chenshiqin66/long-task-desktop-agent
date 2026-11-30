@@ -4,7 +4,7 @@ import { createRetentionLedger } from "../src/context/retentionLedger.js";
 import {
   createReadGuard,
   MAX_FULL_READS_PER_PATH_PER_TURN,
-  MAX_RANGE_READ_CHARS_PER_PATH_PER_TURN,
+  MAX_RANGE_READ_TOKENS_PER_PATH_PER_TURN,
   MAX_RANGE_READS_PER_PATH_PER_TURN,
 } from "../src/runtime/readGuard.js";
 import {
@@ -35,7 +35,7 @@ describe("retention ledger", () => {
     const key = ledger.key(target);
     ledger.onRangeRead(key, "c1", 1_000, 3);
     expect(ledger.state(key)).toBe("partial");
-    expect(ledger.stats(key)).toMatchObject({ rangeReads: 1, rangeChars: 1_000 });
+    expect(ledger.stats(key)).toMatchObject({ rangeReads: 1, rangeTokens: 1_000 });
   });
 
   it("updates states for elision, drop, offload and write", () => {
@@ -126,7 +126,7 @@ describe("read guard", () => {
     });
   });
 
-  it("limits range reads by count and characters", () => {
+  it("limits range reads by count and tokens", () => {
     const byCount = createReadGuard();
     const key = byCount.ledger.key(target);
     for (let i = 1; i <= MAX_RANGE_READS_PER_PATH_PER_TURN; i++) {
@@ -137,13 +137,23 @@ describe("read guard", () => {
       reason: "range_read_limit",
     });
 
-    const byChars = createReadGuard();
-    const charsKey = byChars.ledger.key({ path: "b.ts" });
-    byChars.ledger.onRangeRead(charsKey, "c1", MAX_RANGE_READ_CHARS_PER_PATH_PER_TURN, 1);
-    expect(byChars.beforeRead({ key: charsKey, fullRead: false, step: 2 })).toMatchObject({
+    const byTokens = createReadGuard();
+    const tokensKey = byTokens.ledger.key({ path: "b.ts" });
+    byTokens.ledger.onRangeRead(tokensKey, "c1", MAX_RANGE_READ_TOKENS_PER_PATH_PER_TURN, 1);
+    expect(byTokens.beforeRead({ key: tokensKey, fullRead: false, step: 2 })).toMatchObject({
       allow: false,
       reason: "range_read_limit",
     });
+  });
+
+  it("区间读取超过 50k token 才拒绝，不再看 40k 字符", () => {
+    const guard = createReadGuard();
+    const key = "a.ts";
+    guard.afterResult({ key, callId: "c1", fullRead: false, estimatedTokens: 20_000, keepTokens: 0, isError: false, step: 1, chars: 80_000 });
+    guard.afterResult({ key, callId: "c2", fullRead: false, estimatedTokens: 20_000, keepTokens: 0, isError: false, step: 2, chars: 80_000 });
+    expect(guard.beforeRead({ key, fullRead: false, step: 3 }).allow).toBe(true);
+    guard.afterResult({ key, callId: "c3", fullRead: false, estimatedTokens: 15_000, keepTokens: 0, isError: false, step: 3, chars: 60_000 });
+    expect(guard.beforeRead({ key, fullRead: false, step: 4 }).allow).toBe(false);
   });
 
   it("does not count failed reads", () => {
@@ -179,6 +189,15 @@ describe("read guard", () => {
     guard.onProgress(key);
     expect(guard.beforeRead({ key, fullRead: true, step: 2 }).allow).toBe(true);
     expect(guard.ledger.stats(key).fullReads).toBe(0);
+  });
+
+  it("microcompact 清理 read 结果后，整读被拒、区间读允许", () => {
+    const ledger = createRetentionLedger();
+    const guard = createReadGuard({ ledger });
+    ledger.onElided("read", { path: "a.ts" }, "c1", "t1", "compacted");
+    const key = ledger.key({ path: "a.ts" });
+    expect(guard.beforeRead({ key, fullRead: true, step: 1 }).allow).toBe(false);
+    expect(guard.beforeRead({ key, fullRead: false, step: 2 }).allow).toBe(true);
   });
 });
 

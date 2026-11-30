@@ -1,4 +1,5 @@
 import type { MemoryStore } from "../memory/store.js";
+import type { PathPolicy } from "../pathPolicy.js";
 
 export interface ToolResult {
   content: string;
@@ -13,9 +14,12 @@ export interface ToolDefinition {
 
 export interface ToolContext {
   workspacePath: string;
+  pathPolicy?: PathPolicy;
+  additionalRoots?: readonly string[];
   signal?: AbortSignal;
   bashTimeoutMs: number;
   maxToolOutputChars: number;
+  /** Character budget for skill body rendering and skill file reads. The read tool must not use this field; it has its own 25k-token / 256KB / 2000-line caps. */
   maxReadChars: number;
   maxSearchResults: number;
   /** web_search endpoint. Empty means DeepSeek's default. Independent of the chat model. */

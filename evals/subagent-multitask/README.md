@@ -97,9 +97,9 @@ node evals/subagent-multitask/runner/dist/cli.js --id mt-05,mt-06 --verbose
 
 | 规则 | 针对的用例 |
 | --- | --- |
-| 用户点名用子代理，或这一轮要两处独立调查时，第一个回复只能是子代理调用，不能先 `list_dir`、`read_file`、`keyword_search` 或建任务 | mt-01、mt-04、mt-14 |
-| 用户说「分几步」「先…再…最后」时，把三次 `task_create` 作为第一个动作，先于任何 `list_dir`/`read_file`/`powershell`；工作进了任务清单后按步派发：调查交 `explore`，写文件交 `worker`，父会话只自己做命令和只有它能做的决定 | mt-06 |
-| 用户点名一个已知路径的文件时，第一个动作就是 `read_file` 那个路径，不先 `list_dir` 找它 | mt-02 |
+| 用户点名用子代理，或这一轮要两处独立调查时，第一个回复只能是子代理调用，不能先 `list`、`read`、`grep` 或建任务 | mt-01、mt-04、mt-14 |
+| 用户说「分几步」「先…再…最后」时，把三次 `task_create` 作为第一个动作，先于任何 `list`/`read`/`powershell`；工作进了任务清单后按步派发：调查交 `explore`，写文件交 `worker`，父会话只自己做命令和只有它能做的决定 | mt-06 |
+| 用户点名一个已知路径的文件时，第一个动作就是 `read` 那个路径，不先 `list` 找它 | mt-02 |
 | 一个目录只派一个 worker；同一目录的多份文件写进一个 task，不按文件拆 | mt-14 |
 | worker 的 `output_dir` 取包含所有目标文件的最窄目录；task 里点名具体文件，并说明不要改其他文件；并行时声明不写对方的目录 | mt-05、mt-06 |
 | 用户点名要跑的命令，作为第一个工具调用单独执行；失败后把输出交给 `explore` 定位文件和行号，父会话不自己诊断 | mt-15 |

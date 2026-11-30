@@ -11,12 +11,13 @@ export const OUTPUT_TOKEN_FALLBACK_RATIO = 0.05;
 export const OUTPUT_TOKEN_FALLBACK_MAX = 32_000;
 export const WINDOW_SAFETY_RATIO = 0.05;
 export const WINDOW_SAFETY_MIN_TOKENS = 2_000;
-export const TARGET_WINDOW_RATIO = 0.25;
-export const TARGET_TOKENS_CAP = 250_000;
+export const MICRO_COMPACT_TRIGGER_RATIO = 0.7;
+export const COMPACT_WARN_RATIO = 0.85;
+export const COMPACT_TRIGGER_RATIO = 0.9;
+export const POST_COMPACT_TARGET_RATIO = 0.3;
 export const TURN_LIMIT_MULTIPLIER = 4;
 export const TURN_WARN_RATIO = 0.75;
 export const TOOL_RESULT_KEEP_RATIO = 0.5;
-export const OFFLOAD_TRIGGER_RATIO = 0.7;
 export const HISTORY_TOKEN_MARGIN = 100;
 export const MINIMAL_OUTPUT_TOKENS = 4_000;
 export const IMAGE_TOKEN_ESTIMATE = 2_000;
@@ -37,11 +38,18 @@ export interface TokenLimits {
   activeOutputTokens: number;
   windowSafetyTokens: number;
   inputTokenLimit: number;
-  contextTargetTokens: number;
-  turnTokenLimit: number;
-  offloadTriggerTokens: number;
-  historyTokenLimit: number;
+  microCompactTriggerTokens: number;
+  compactWarnTokens: number;
+  compactTriggerTokens: number;
+  postCompactTargetTokens: number;
+  normalHistoryLimit: number;
+  postCompactHistoryLimit: number;
   toolResultKeepTokens: number;
+  turnTokenLimit: number;
+  /** Same value as postCompactTargetTokens; kept for existing callers. */
+  contextTargetTokens: number;
+  /** Same value as postCompactHistoryLimit; kept for existing callers. */
+  historyTokenLimit: number;
 }
 
 export type TokenResolutionCode = "window_missing" | "window_invalid" | "output_invalid";
@@ -260,9 +268,9 @@ export function resolveTokenLimits(input: {
     typeof input.model.contextTargetTokens === "number" &&
     Number.isFinite(input.model.contextTargetTokens)
       ? Math.floor(input.model.contextTargetTokens)
-      : Math.floor(window * TARGET_WINDOW_RATIO);
-  const contextTargetTokens = Math.min(configuredTarget, TARGET_TOKENS_CAP, inputTokenLimit);
-  if (contextTargetTokens <= 0) {
+      : Math.floor(window * POST_COMPACT_TARGET_RATIO);
+  const postCompactTargetTokens = Math.min(configuredTarget, inputTokenLimit);
+  if (postCompactTargetTokens <= 0) {
     return {
       ok: false,
       code: "window_invalid",
@@ -270,22 +278,22 @@ export function resolveTokenLimits(input: {
     };
   }
 
-  const historyTokenLimit = Math.max(
-    0,
-    contextTargetTokens -
-      input.fixed.systemTokens -
-      input.fixed.toolSchemaTokens -
-      input.fixed.mediaTokenEstimate -
-      input.fixed.currentMessageTokens -
-      HISTORY_TOKEN_MARGIN,
-  );
-  const toolResultKeepTokens = Math.floor(historyTokenLimit * TOOL_RESULT_KEEP_RATIO);
-  const turnTokenLimit = Math.max(
+  const microCompactTriggerTokens = Math.floor(inputTokenLimit * MICRO_COMPACT_TRIGGER_RATIO);
+  const compactWarnTokens = Math.floor(inputTokenLimit * COMPACT_WARN_RATIO);
+  const compactTriggerTokens = Math.floor(inputTokenLimit * COMPACT_TRIGGER_RATIO);
+  const reserved =
+    input.fixed.systemTokens +
+    input.fixed.toolSchemaTokens +
+    input.fixed.mediaTokenEstimate +
+    input.fixed.currentMessageTokens +
+    HISTORY_TOKEN_MARGIN;
+  const normalHistoryLimit = Math.max(0, compactTriggerTokens - reserved);
+  const postCompactHistoryLimit = Math.max(0, postCompactTargetTokens - reserved);
+  const toolResultKeepTokens = Math.floor(postCompactHistoryLimit * TOOL_RESULT_KEEP_RATIO);
+  const turnTokenLimit =
     typeof input.model.turnTokenLimit === "number" && Number.isFinite(input.model.turnTokenLimit)
       ? Math.floor(input.model.turnTokenLimit)
-      : TURN_LIMIT_MULTIPLIER * contextTargetTokens,
-    contextTargetTokens,
-  );
+      : Math.max(TURN_LIMIT_MULTIPLIER * window, compactTriggerTokens);
 
   return {
     ok: true,
@@ -295,11 +303,16 @@ export function resolveTokenLimits(input: {
       activeOutputTokens,
       windowSafetyTokens,
       inputTokenLimit,
-      contextTargetTokens,
-      turnTokenLimit,
-      offloadTriggerTokens: Math.floor(inputTokenLimit * OFFLOAD_TRIGGER_RATIO),
-      historyTokenLimit,
+      microCompactTriggerTokens,
+      compactWarnTokens,
+      compactTriggerTokens,
+      postCompactTargetTokens,
+      normalHistoryLimit,
+      postCompactHistoryLimit,
       toolResultKeepTokens,
+      turnTokenLimit,
+      contextTargetTokens: postCompactTargetTokens,
+      historyTokenLimit: postCompactHistoryLimit,
     },
   };
 }

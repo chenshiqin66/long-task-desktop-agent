@@ -38,7 +38,7 @@ function headingAnchor(heading: string): string {
 describe("docs stay in step with the code", () => {
   it("names every builtin tool in docs/tools-and-permissions.md", async () => {
     const doc = await repoFile("docs/tools-and-permissions.md");
-    // The shell tool is `powershell` on Windows and `bash` elsewhere.
+    // The shell tool is `shell`. Docs still name `powershell` and `bash` as its kinds.
     const names = [...createBuiltinTools().map((tool) => tool.definition.name), "powershell", "bash"];
     expect(names.filter((name) => !doc.includes(`\`${name}\``))).toEqual([]);
   });

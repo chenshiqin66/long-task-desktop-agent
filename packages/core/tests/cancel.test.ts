@@ -127,7 +127,7 @@ describe("cancel", () => {
             type: "function",
             function: {
               name: SHELL_TOOL_NAME,
-              arguments: JSON.stringify({ command: "echo should_not_run" }),
+              arguments: JSON.stringify({ kind: process.platform === "win32" ? "powershell" : "bash", command: "echo should_not_run" }),
             },
           },
         };
@@ -164,6 +164,7 @@ describe("cancel", () => {
               function: {
                 name: SHELL_TOOL_NAME,
                 arguments: JSON.stringify({
+                  kind: process.platform === "win32" ? "powershell" : "bash",
                   command:
                     process.platform === "win32"
                       ? `Start-Sleep -Seconds 30; Set-Content -LiteralPath '${marker.replace(/'/g, "''")}' -Value ran`
@@ -180,6 +181,7 @@ describe("cancel", () => {
               function: {
                 name: SHELL_TOOL_NAME,
                 arguments: JSON.stringify({
+                  kind: process.platform === "win32" ? "powershell" : "bash",
                   command:
                     process.platform === "win32"
                       ? `Set-Content -LiteralPath '${join(workspace, "pending.txt").replace(/'/g, "''")}' -Value pending`

@@ -2,11 +2,12 @@ import type { Message } from "../types.js";
 import { messageTokenCost } from "./tokenBudget.js";
 import { readTargetFromArguments } from "./readTarget.js";
 import type { RetentionSink } from "./assemble.js";
+import { isSummaryContent } from "./summaryInjection.js";
 
 export function countUserTurns(messages: Message[]): number {
   const ids = new Set<string>();
   for (const m of messages) {
-    if (m.role === "user") ids.add(m.turn_id);
+    if (m.role === "user" && !isSummaryContent(m.content)) ids.add(m.turn_id);
   }
   return ids.size;
 }
@@ -27,7 +28,7 @@ function fitTokenLimit(
   if (total() <= limit) return out;
 
   const firstUserId = out.find(
-    (message) => message.role === "user" && !message.content.startsWith("[summary"),
+    (message) => message.role === "user" && !isSummaryContent(message.content),
   )?.id;
 
   let removedRound = true;
@@ -73,6 +74,11 @@ function reportDropped(messages: Message[], retention?: RetentionSink): void {
   }
 }
 
+/**
+ * Deterministic history trim used as a lifecycle fallback.
+ * assembleContext no longer calls this; prepareContext does when a summary
+ * cannot get the request under the compact trigger.
+ */
 export function compressMessages(
   messages: Message[],
   opts: {

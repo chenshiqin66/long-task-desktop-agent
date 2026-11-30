@@ -179,13 +179,13 @@ describe("deferred subagent", () => {
         if (text.includes("后台任务完成")) {
           afterReceipt = true;
           return chunks([
-            callChunk("call_write_2", "write_file", { path: "docs/notes/page.txt", content: "parent edit" }),
+            callChunk("call_write_2", "write", { path: "docs/notes/page.txt", content: "parent edit" }),
           ]);
         }
         if (afterReceipt) return chunks([textChunk("done")]);
         if (parentCalls === 2) {
           return chunks([
-            callChunk("call_write_1", "write_file", { path: "docs/notes/page.txt", content: "too soon" }),
+            callChunk("call_write_1", "write", { path: "docs/notes/page.txt", content: "too soon" }),
           ]);
         }
         return chunks([textChunk("done")]);

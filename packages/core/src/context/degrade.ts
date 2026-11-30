@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { Message } from "../types.js";
+import { isSummaryContent } from "./summaryInjection.js";
 import type { StoredModel } from "../config/types.js";
 import type { ToolDefinition } from "../tools/types.js";
 import type { AssembledMessage, RetentionSink } from "./assemble.js";
@@ -106,7 +107,7 @@ export async function runFourLayerDegradation(input: DegradeInput): Promise<Degr
     limits,
   });
 
-  if (breakdown.requestTokenEstimate <= limits.offloadTriggerTokens) return send("normal");
+  if (breakdown.requestTokenEstimate <= limits.compactTriggerTokens) return send("normal");
 
   // Layer 1: move older history out of the request and point at the manifest.
   const manifestPath = relativePath(
@@ -130,7 +131,7 @@ export async function runFourLayerDegradation(input: DegradeInput): Promise<Degr
       offloadIndices: offloadSet,
       rawIndex: (i) => sourceBefore[i] ?? -1,
       heading: "Overflow: history moved out",
-      note: `较早的会话内容已外置到 ${manifestPath}。需要时用 read_file 读取清单或其中文件；不要假设这里仍能看到全文。`,
+      note: `较早的会话内容已外置到 ${manifestPath}。需要时用 read 读取清单或其中文件；不要假设这里仍能看到全文。`,
     });
     reportOffloaded(input, original, result.offloadedIndices, sourceBefore);
     messages = result.messages;
@@ -299,7 +300,7 @@ function reportForced(
   raw: Message | undefined,
   level: "summary" | "stub",
 ): void {
-  if (!input.retention || message.role !== "tool" || message.name !== "read_file") return;
+  if (!input.retention || message.role !== "tool" || message.name !== "read") return;
   if (!raw) return;
   const target = readTargetFromArguments(raw.tool_call_arguments);
   if (!target) return;
@@ -315,7 +316,7 @@ function reportOffloaded(
   if (!input.retention) return;
   for (const index of indices) {
     const message = messagesBefore[index];
-    if (!message || message.role !== "tool" || message.name !== "read_file") continue;
+    if (!message || message.role !== "tool" || message.name !== "read") continue;
     const rawIndex = source[index];
     const raw = rawIndex == null || rawIndex < 0 ? undefined : input.rawMessages[rawIndex];
     if (!raw) continue;
@@ -342,7 +343,7 @@ function detailOf(name: string, args: Record<string, unknown>): string {
     return typeof value === "string" ? value.trim() : "";
   };
   if (name === "web_search") return stringOf("query");
-  if (name === "powershell" || name === "bash") return stringOf("command");
+  if (name === "shell" || name === "powershell" || name === "bash") return stringOf("command");
   if (name === "memory_read") return stringOf("name");
   if (name.startsWith("mcp__")) return "";
   return stringOf("path");
@@ -350,7 +351,7 @@ function detailOf(name: string, args: Record<string, unknown>): string {
 
 function minimalUserContentFor(input: DegradeInput, manifestPath: string): string {
   const users = input.rawMessages.filter(
-    (message) => message.role === "user" && !message.content.startsWith("[summary"),
+    (message) => message.role === "user" && !isSummaryContent(message.content),
   );
   const firstUser = users[0];
   const lastAssistant = [...input.rawMessages]

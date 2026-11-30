@@ -1,10 +1,10 @@
-/** A file a read_file call targeted. Skill files carry the skill name. */
+/** A file a read call targeted. Skill files carry the skill name. */
 export interface ReadTarget {
   path: string;
   skill?: string;
 }
 
-/** Parse read_file arguments. Missing or malformed arguments yield null. */
+/** Parse read arguments. Missing or malformed arguments yield null. */
 export function readTargetFromArguments(argumentsText: string | undefined): ReadTarget | null {
   if (!argumentsText) return null;
   let parsed: unknown;

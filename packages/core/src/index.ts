@@ -55,7 +55,7 @@ export * from "./skills/frontmatter.js";
 export * from "./skills/tokens.js";
 export * from "./skills/prompt.js";
 export * from "./skills/installedSkills.js";
-export * from "./tools/readSkill.js";
+export * from "./tools/skill.js";
 export * from "./store/fileLock.js";
 export * from "./memory/entry.js";
 export * from "./memory/projectKey.js";

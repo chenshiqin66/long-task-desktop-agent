@@ -27,7 +27,7 @@ async function* bashCall(command: string): AsyncIterable<LlmStreamChunk> {
     tool_call: {
       id: "call_1",
       type: "function",
-      function: { name: SHELL_TOOL_NAME, arguments: JSON.stringify({ command }) },
+      function: { name: SHELL_TOOL_NAME, arguments: JSON.stringify({ kind: process.platform === "win32" ? "powershell" : "bash", command }) },
     },
   };
 }

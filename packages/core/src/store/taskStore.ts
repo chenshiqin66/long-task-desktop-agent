@@ -8,9 +8,9 @@ import { sessionDir } from "./sessionStore.js";
  * One JSON file per task, under the session:
  * `{workspace}/.agent/sessions/{sessionId}/tasks/{id}.json`
  *
- * The list lives under the session in `.agent`, which list_dir and
- * keyword_search skip. A `tasks/` directory at the workspace root would be
- * shared by every session and editable with write_file, which skips
+ * The list lives under the session in `.agent`, which list and
+ * grep skip. A `tasks/` directory at the workspace root would be
+ * shared by every session and editable with write, which skips
  * claim_task / complete_task.
  *
  * Status is only pending, in_progress, or completed. A task is blocked when

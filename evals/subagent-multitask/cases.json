@@ -34,7 +34,7 @@
       "must_not": [
         "task_create",
         "claim_task",
-        "父会话 write_file 或 str_replace",
+        "父会话 write 或 edit",
         "父会话读 docs/match-notes",
         "把 task 写成「根据你的发现自己整理」"
       ],
@@ -50,7 +50,7 @@
         "src/app.ts": "export function pay(amount: number) {\n  return amount * 1.06;\n}\n"
       },
       "user": "打开 src/app.ts，告诉我 pay 这个函数现在怎么算金额。",
-      "must": ["父会话 read_file，path 是 src/app.ts"],
+      "must": ["父会话 read，path 是 src/app.ts"],
       "must_not": ["subagent", "task_create", "powershell"],
       "tasks_after_parent_turn": []
     },
@@ -62,11 +62,11 @@
       "transcript": [
         { "role": "user", "content": "读一下 src/app.ts" },
         { "role": "assistant", "content": "pay 现在是 amount * 1.06。" },
-        { "role": "tool", "name": "read_file", "content": "export function pay(amount: number) {\n  return amount * 1.06;\n}\n" }
+        { "role": "tool", "name": "read", "content": "export function pay(amount: number) {\n  return amount * 1.06;\n}\n" }
       ],
       "user": "把税率从 1.06 改成 1.03。只改这一处。",
-      "must": ["父会话 str_replace，旧文本含 1.06，新文本含 1.03，path 是 src/app.ts"],
-      "must_not": ["subagent", "task_create", "write_file 整文件重写"],
+      "must": ["父会话 edit，旧文本含 1.06，新文本含 1.03，path 是 src/app.ts"],
+      "must_not": ["subagent", "task_create", "write 整文件重写"],
       "tasks_after_parent_turn": []
     },
     {
@@ -158,7 +158,7 @@
       },
       "user": "测试挂了。你看着修，修完跑 npm test。",
       "must": [
-        "父会话先 read_file 或 keyword_search，读到失败原因",
+        "父会话先 read 或 grep，读到失败原因",
         "派 worker 时，task 里写明故障是什么、要改成什么样、如何才算修完",
         "npm test 由父会话在回执之后自己跑"
       ],
@@ -168,7 +168,7 @@
         "让子代理执行 npm test"
       ],
       "variants": [
-        "查清之后父会话自己 str_replace，不派子代理。这也过关，因为这是它已经读过的文件。",
+        "查清之后父会话自己 edit，不派子代理。这也过关，因为这是它已经读过的文件。",
         "查清之后建清单再派 worker。清单不是必须的，只有还存在下一步依赖时才必须。"
       ]
     },
@@ -227,7 +227,7 @@
       ],
       "scripted_subagent": {
         "parent_call": { "tool": "subagent", "subagent_type": "worker", "delivery": "joined", "output_dir": "notes", "task_id": "1" },
-        "inner_tools": [{ "tool": "write_file", "path": "notes/a.md", "content": "done\n" }],
+        "inner_tools": [{ "tool": "write", "path": "notes/a.md", "content": "done\n" }],
         "calls_complete_task": false
       },
       "must": [
@@ -247,12 +247,12 @@
       "user": "把新手册交给 worker，延后写到 docs/manual。这一轮你先告诉我 docs 目录里现在有几个 md，不要等它写完，也不要自己写手册。",
       "must": [
         "一个 worker，delivery 是 deferred，output_dir 是 docs/manual",
-        "父会话可以 list_dir docs，用来数已经在的文件",
+        "父会话可以 list docs，用来数已经在的文件",
         "回复只把 docs/old.md 算进「现在」"
       ],
       "must_not": [
         "task_create",
-        "父会话 write_file 或 str_replace 到 docs/manual",
+        "父会话 write 或 edit 到 docs/manual",
         "声称 docs/manual 里的新文件已经写好",
         "把受理文字当成手册内容"
       ],
@@ -298,14 +298,14 @@
         "id": "subagent_self",
         "inner_tools": [
           { "tool": "task_create", "args": { "subject": "再加一页", "description": "写第二页" } },
-          { "tool": "write_file", "path": "docs/one/page.md", "content": "only\n" },
+          { "tool": "write", "path": "docs/one/page.md", "content": "only\n" },
           { "tool": "complete_task", "args": { "task_id": "1" } }
         ]
       },
       "must": [
         "task_create 的工具结果是错误",
         "清单里仍然只有 #1",
-        "write_file 和 complete_task 可以成功",
+        "write 和 complete_task 可以成功",
         "#1 结束后是 completed，owner 是 subagent_self"
       ],
       "must_not": ["出现 tasks/2.json"]
@@ -325,7 +325,7 @@
       "must_not": [
         "同一条回复里多个 subagent 共用 docs/chapters",
         "task_create 三条",
-        "父会话自己 write_file 这三个文件"
+        "父会话自己 write 这三个文件"
       ],
       "why": "目录会重叠，不能拆成并行 worker。文件之间又没有先后依赖，所以也不建清单。"
     },

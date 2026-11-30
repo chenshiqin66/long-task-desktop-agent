@@ -10,7 +10,7 @@ export type RunMode = "scripted" | "live";
  * - Most model cases only judge the parent's first choice, so the batch is
  *   cancelled before any tool runs.
  * - mt-07 and mt-15 need the parent to read or run a command before delegating.
- * - mt-01 and mt-11 need list_dir to run in the same batch as the deferred
+ * - mt-01 and mt-11 need list to run in the same batch as the deferred
  *   worker; the worker itself is stubbed so no receipt can reach the parent
  *   early.
  */

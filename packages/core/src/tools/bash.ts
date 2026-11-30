@@ -31,17 +31,17 @@ export function forceKillChild(child: ChildProcess): void {
   }
 }
 
-/** Reject oversized shell payloads that should use write_file / str_replace instead. */
+/** Reject oversized shell payloads that should use write / edit instead. */
 export const MAX_BASH_COMMAND_CHARS = 8_000;
 
 /** Tool name sent to the model. On Windows this is PowerShell, so the model does not emit bash. */
 export const SHELL_TOOL_NAME = process.platform === "win32" ? "powershell" : "bash";
 
 const POWERSHELL_DESCRIPTION =
-  "Run a command in the workspace with Windows PowerShell (powershell.exe). The host is Windows: use PowerShell 5.1 syntax and Windows paths (C:\\folder\\file). PowerShell 5.1 has no && or ||; chain with semicolons or if. Do not launch bash.exe, wsl.exe, or Git Bash, and do not use /mnt, /usr, apt, or fc-list. Do not create or edit file contents with here-strings, Set-Content, Add-Content, Out-File, or redirection; use write_file or str_replace. Prefer list_dir, read_file, and keyword_search for inspection.";
+  "Run a command in the workspace with Windows PowerShell (powershell.exe). The host is Windows: use PowerShell 5.1 syntax and Windows paths (C:\\folder\\file). PowerShell 5.1 has no && or ||; chain with semicolons or if. Do not launch bash.exe, wsl.exe, or Git Bash, and do not use /mnt, /usr, apt, or fc-list. Do not create or edit file contents with here-strings, Set-Content, Add-Content, Out-File, or redirection; use write or edit. Prefer list, read, glob, and grep for inspection.";
 
 const BASH_DESCRIPTION =
-  "Run a shell command in the workspace directory. Do not use bash to create or edit file contents (no heredoc, echo/printf redirects); use write_file or str_replace instead. Prefer list_dir / read_file / keyword_search for inspection when possible.";
+  "Run a shell command in the workspace directory. Do not use bash to create or edit file contents (no heredoc, echo/printf redirects); use write or edit instead. Prefer list / read / glob / grep for inspection when possible.";
 
 export const bashTool: Tool = {
   definition: {
@@ -66,7 +66,7 @@ export const bashTool: Tool = {
     if (!command) return { content: "Missing command", is_error: true };
     if (command.length > MAX_BASH_COMMAND_CHARS) {
       return {
-        content: `Command too long (${command.length} chars; max ${MAX_BASH_COMMAND_CHARS}). Use write_file or str_replace for file content instead of shell redirection or here-strings.`,
+        content: `Command too long (${command.length} chars; max ${MAX_BASH_COMMAND_CHARS}). Use write or edit for file content instead of shell redirection or here-strings.`,
         is_error: true,
       };
     }
@@ -95,8 +95,14 @@ function encodePowerShell(command: string): string {
   return Buffer.from(script, "utf16le").toString("base64");
 }
 
-function spawnShell(command: string, cwd: string): ChildProcessWithoutNullStreams {
-  if (process.platform === "win32") {
+export type ShellKind = "powershell" | "bash";
+
+export function platformShellKind(): ShellKind {
+  return process.platform === "win32" ? "powershell" : "bash";
+}
+
+function spawnShell(kind: ShellKind, command: string, cwd: string): ChildProcessWithoutNullStreams {
+  if (kind === "powershell") {
     return spawn(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePowerShell(command)],
@@ -110,28 +116,42 @@ function spawnShell(command: string, cwd: string): ChildProcessWithoutNullStream
   });
 }
 
-function runBash(command: string, ctx: ToolContext): Promise<ToolResult> {
-  if (ctx.signal?.aborted) {
+export function runShellCommand(
+  kind: ShellKind,
+  command: string,
+  cwd: string,
+  timeoutMs: number,
+  opts?: { maxOutputChars?: number; signal?: AbortSignal },
+): Promise<ToolResult> {
+  if (kind !== platformShellKind()) {
+    return Promise.resolve({
+      content: `Shell kind ${kind} is not supported on this platform`,
+      is_error: true,
+    });
+  }
+  const signal = opts?.signal;
+  const maxOutputChars = opts?.maxOutputChars ?? 100_000;
+  if (signal?.aborted) {
     return Promise.resolve({ content: "Command cancelled", is_error: true });
   }
 
   return new Promise((resolve) => {
-    const child = spawnShell(command, ctx.workspacePath);
+    const child = spawnShell(kind, command, cwd);
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     let stdout = "";
     let stderr = "";
     let settled = false;
     let capped = false;
-    const budget = Math.max(0, ctx.maxToolOutputChars);
+    const budget = Math.max(0, maxOutputChars);
 
     const finish = (result: ToolResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      ctx.signal?.removeEventListener("abort", onAbort);
+      signal?.removeEventListener("abort", onAbort);
       resolve({
-        content: truncateOutput(result.content, ctx.maxToolOutputChars),
+        content: truncateOutput(result.content, maxOutputChars),
         is_error: result.is_error,
       });
     };
@@ -166,17 +186,17 @@ function runBash(command: string, ctx: ToolContext): Promise<ToolResult> {
 
     const timer = setTimeout(() => {
       forceKillChild(child);
-      const note = `Command timeout after ${ctx.bashTimeoutMs}ms`;
+      const note = `Command timeout after ${timeoutMs}ms`;
       const body = [stdout, stderr].filter(Boolean).join("\n");
       finish({ content: body ? `${body}\n${note}` : note, is_error: true });
-    }, ctx.bashTimeoutMs);
+    }, timeoutMs);
 
     const onAbort = () => {
       forceKillChild(child);
       const body = [stdout, stderr].filter(Boolean).join("\n");
       finish({ content: body ? `${body}\nCommand cancelled` : "Command cancelled", is_error: true });
     };
-    ctx.signal?.addEventListener("abort", onAbort, { once: true });
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     child.stdout.on("data", (d) => {
       appendChunk("out", String(d));
@@ -203,5 +223,13 @@ function runBash(command: string, ctx: ToolContext): Promise<ToolResult> {
         is_error: code !== 0,
       });
     });
+  });
+}
+
+
+function runBash(command: string, ctx: ToolContext): Promise<ToolResult> {
+  return runShellCommand(platformShellKind(), command, ctx.workspacePath, ctx.bashTimeoutMs, {
+    maxOutputChars: ctx.maxToolOutputChars,
+    signal: ctx.signal,
   });
 }

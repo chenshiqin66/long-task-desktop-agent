@@ -105,12 +105,12 @@ describe("tool policy", () => {
     expect(classifyBashCommand("npm install").risk).toBe("write");
   });
 
-  it("classifyToolCall auto-allows read tools including list_dir", () => {
-    expect(classifyToolCall("read_file", '{"path":"a.ts"}').risk).toBe("read");
-    expect(classifyToolCall("list_dir", '{"path":"."}').risk).toBe("read");
-    expect(classifyToolCall("keyword_search", '{"query":"x"}').risk).toBe("read");
+  it("classifyToolCall auto-allows read tools including list", () => {
+    expect(classifyToolCall("read", '{"path":"a.ts"}').risk).toBe("read");
+    expect(classifyToolCall("list", '{"path":"."}').risk).toBe("read");
+    expect(classifyToolCall("grep", '{"pattern":"x"}').risk).toBe("read");
     expect(classifyToolCall("web_search", '{"query":"news"}').risk).toBe("read");
-    expect(classifyToolCall("read_skill", '{"name":"demo"}').risk).toBe("read");
+    expect(classifyToolCall("skill", '{"name":"demo"}').risk).toBe("read");
     expect(classifyToolCall("task_create", '{"subject":"Write schema","description":"Add the table."}').risk).toBe(
       "read",
     );
@@ -124,15 +124,15 @@ describe("tool policy", () => {
     ).toBe("read");
   });
 
-  it("classifyToolCall requires confirmation for write_file / str_replace / delete_file", () => {
-    expect(classifyToolCall("write_file", '{"path":"a.html","content":"x"}').risk).toBe("write");
-    expect(classifyToolCall("write_file", '{"path":"a.html","content":"x"}').summary).toMatch(
+  it("classifyToolCall requires confirmation for write / edit / delete", () => {
+    expect(classifyToolCall("write", '{"path":"a.html","content":"x"}').risk).toBe("write");
+    expect(classifyToolCall("write", '{"path":"a.html","content":"x"}').summary).toMatch(
       /a\.html/,
     );
     expect(
-      classifyToolCall("str_replace", '{"path":"a.ts","old_string":"a","new_string":"b"}').risk,
+      classifyToolCall("edit", '{"path":"a.ts","old_string":"a","new_string":"b"}').risk,
     ).toBe("write");
-    expect(classifyToolCall("delete_file", '{"path":"a.ts"}').risk).toBe("write");
+    expect(classifyToolCall("delete", '{"path":"a.ts"}').risk).toBe("write");
     expect(
       classifyToolCall(
         "subagent",
@@ -152,9 +152,9 @@ describe("tool policy", () => {
     );
   });
 
-  it("classifyToolCall delegates bash", () => {
-    expect(classifyToolCall("bash", JSON.stringify({ command: "ls" })).risk).toBe("read");
-    expect(classifyToolCall("bash", JSON.stringify({ command: "rm x" })).risk).toBe("write");
+  it("classifyToolCall delegates shell", () => {
+    expect(classifyToolCall("shell", JSON.stringify({ command: "ls" })).risk).toBe("read");
+    expect(classifyToolCall("shell", JSON.stringify({ command: "rm x" })).risk).toBe("write");
   });
 
   it("auto-allows a web get that does not save a file or send a mutating method", () => {
@@ -328,18 +328,18 @@ describe("tool policy", () => {
   });
 
   it("treats common PowerShell inspection as read and a drive-root wipe as blocked", () => {
-    expect(classifyToolCall("powershell", JSON.stringify({ command: "Get-ChildItem" })).risk).toBe(
+    expect(classifyToolCall("shell", JSON.stringify({ command: "Get-ChildItem" })).risk).toBe(
       "read",
     );
     expect(
-      classifyToolCall("powershell", JSON.stringify({ command: "Get-Content README.md" })).risk,
+      classifyToolCall("shell", JSON.stringify({ command: "Get-Content README.md" })).risk,
     ).toBe("read");
     expect(
-      classifyToolCall("powershell", JSON.stringify({ command: "Set-Content a.txt hi" })).risk,
+      classifyToolCall("shell", JSON.stringify({ command: "Set-Content a.txt hi" })).risk,
     ).toBe("write");
     expect(
       classifyToolCall(
-        "powershell",
+        "shell",
         JSON.stringify({ command: "Remove-Item -Recurse -Force C:\\" }),
       ).risk,
     ).toBe("blocked");

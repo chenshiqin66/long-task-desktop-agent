@@ -66,14 +66,14 @@ describe("compressMessages", () => {
     const oldAssistant: Message = {
       ...msg("t", "assistant", "old", "old_a"),
       tool_calls: [
-        { id: "c1", type: "function", function: { name: "read_file", arguments: '{"path":"a.ts"}' } },
+        { id: "c1", type: "function", function: { name: "read", arguments: '{"path":"a.ts"}' } },
       ],
     };
     const oldTool: Message = { ...msg("t", "tool", "R".repeat(100), "old_tool"), tool_call_id: "c1" };
     const keep: Message = {
       ...msg("t", "assistant", "keep", "keep_a"),
       tool_calls: [
-        { id: "c2", type: "function", function: { name: "read_file", arguments: "x".repeat(500) } },
+        { id: "c2", type: "function", function: { name: "read", arguments: "x".repeat(500) } },
       ],
     };
     const out = compressMessages([user, oldAssistant, oldTool, keep], {

@@ -12,17 +12,18 @@ export const SUBAGENT_RESULT_MAX = 6_000;
 
 /** File tools a subagent may receive. Shell, ask_user, subagent, and skill scripts stay out. */
 export const SUBAGENT_TOOL_CEILING = [
-  "list_dir",
-  "read_file",
-  "keyword_search",
+  "list",
+  "read",
+  "glob",
+  "grep",
   "web_search",
-  "read_skill",
-  "write_file",
-  "str_replace",
-  "delete_file",
+  "skill",
+  "write",
+  "edit",
+  "delete",
 ] as const;
 
-const WRITE_TOOLS = new Set<string>(["write_file", "str_replace", "delete_file"]);
+const WRITE_TOOLS = new Set<string>(["write", "edit", "delete"]);
 
 /** Shared board. Creating, editing, and deleting tasks stay with the parent. */
 export const SUBAGENT_TASK_TOOLS = ["task_list", "task_get", "claim_task", "complete_task"] as const;
@@ -176,7 +177,7 @@ ${workspacePath}
 You have ${toolRounds} tool rounds. One response that calls tools is one round, whether it contains one call or several.
 The parent agent cannot see your tool results. Your last message is the only text it receives, and that message is length-capped.
 Use the paths and the question in the task. Do not search the whole workspace when the task names a file or directory.
-Call keyword_search once for a path: set path, and put every term in queries.
+Call grep once for a path: set path, and put every known term in one call. Use glob to locate files by name.
 If the task omits the file, the question, or what finished looks like, say what is missing and stop. Do not guess.
 In the final message, name paths, line numbers, and the facts the parent needs. Do not paste whole files.
 When the task is done, or no rounds remain, stop calling tools.
@@ -193,8 +194,8 @@ You may create and edit files only under this workspace-relative directory:
 ${outputDir}
 
 You have ${toolRounds} tool rounds. One response that calls tools is one round.
-Use write_file and str_replace for those files. Do not use a shell. Do not call a tool whose name starts with mcp__. Do not ask the user. Do not write anywhere else.
-Read only the paths the task names. Call keyword_search with path and every term in one call.
+Use write and edit for those files. Do not use a shell. Do not call a tool whose name starts with mcp__. Do not ask the user. Do not write anywhere else.
+Read only the paths the task names. Call grep with path and every known term in one call. Use glob to locate files by name.
 If the task tells you to fix or extend something without the fault, the behavior to produce, and how the parent will check it, do not invent a broader change. Say what was missing.
 The parent agent cannot see your tool results. Your last message is a short receipt: the paths you wrote, roughly how long each file is, the section titles, and anything you did not finish.
 Do not paste the document body into that receipt.

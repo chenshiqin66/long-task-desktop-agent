@@ -150,7 +150,7 @@ describe("token limits in the runtime", () => {
         workspacePath: workspace,
         config: config({ contextTargetTokens: 20_000, turnTokenLimit: 20_000 }),
         provider: scripted(
-          [[call("c1", "list_dir", { path: "." }), usage(12_000, 9_000)]],
+          [[call("c1", "list", { path: "." }), usage(12_000, 9_000)]],
           seen,
         ),
         calibration: calibrationFor(workspace),
@@ -171,7 +171,7 @@ describe("token limits in the runtime", () => {
     }
   });
 
-  it("degrades a tiny window to a no-tools request instead of sending over the limit", async () => {
+  it("degrades a tiny window to the minimal tool set instead of sending over the limit", async () => {
     const seen: LlmChatRequest[] = [];
     const rt = new AgentRuntime({
       workspacePath: workspace,
@@ -181,11 +181,11 @@ describe("token limits in the runtime", () => {
     });
     const { done, messages, traces } = await run(rt);
     expect(seen).toHaveLength(1);
-    expect(seen[0]?.tools).toEqual([]);
+    expect(seen[0]?.tools?.map((tool) => tool.name)).toEqual(["grep", "read", "write", "edit", "list"]);
     expect(seen[0]?.maxTokens).toBe(256);
     expect(done).toContain("completed");
     const request = traces.find((trace) => trace.type === "llm_request");
-    expect(request?.detail?.degrade_level).toBe("no-tools");
+    expect(request?.detail?.degrade_level).toBe("minimal");
     expect(Number(request?.detail?.approx_tokens)).toBeLessThanOrEqual(
       Number(request?.detail?.input_token_limit),
     );
@@ -196,10 +196,10 @@ describe("token limits in the runtime", () => {
     const seen: LlmChatRequest[] = [];
     const rt = new AgentRuntime({
       workspacePath: workspace,
-      config: config({ turnTokenLimit: 64_000 }),
+      config: config({ turnTokenLimit: 80_000 }),
       provider: scripted(
         [
-          [call("c1", "list_dir", { path: "." }), usage(43_000, 5_000)],
+          [call("c1", "list", { path: "." }), usage(55_000, 5_000)],
           [text("done"), usage(100, 100)],
         ],
         seen,

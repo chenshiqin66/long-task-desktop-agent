@@ -1,13 +1,15 @@
 import type { Tool, ToolContext, ToolDefinition, ToolResult } from "./types.js";
-import { bashTool, SHELL_TOOL_NAME, truncateOutput } from "./bash.js";
-import { readFileTool } from "./readFile.js";
-import { writeFileTool } from "./writeFile.js";
-import { strReplaceTool } from "./strReplace.js";
-import { listDirTool } from "./listDir.js";
-import { deleteFileTool } from "./deleteFile.js";
-import { searchTool } from "./search.js";
+import { truncateOutput } from "./bash.js";
+import { globTool } from "./glob.js";
+import { grepTool } from "./grep.js";
+import { readTool } from "./read.js";
+import { writeTool } from "./write.js";
+import { editTool } from "./edit.js";
+import { listTool } from "./list.js";
+import { deleteTool } from "./delete.js";
+import { skillTool } from "./skill.js";
+import { shellTool, SHELL_TOOL_NAME } from "./shell.js";
 import { webSearchTool } from "./webSearch.js";
-import { readSkillTool } from "./readSkill.js";
 import { memoryReadTool } from "./memoryTools.js";
 import { runSkillScriptTool } from "./runSkillScript.js";
 import { ASK_USER_NOT_LOCAL, ASK_USER_TOOL_NAME, askUserTool } from "./askUserTool.js";
@@ -21,16 +23,17 @@ export type { Tool, ToolContext, ToolDefinition, ToolResult } from "./types.js";
 
 export function createBuiltinTools(): Tool[] {
   return [
-    bashTool,
-    readFileTool,
-    writeFileTool,
-    strReplaceTool,
-    listDirTool,
-    deleteFileTool,
-    searchTool,
+    shellTool,
+    globTool,
+    grepTool,
+    readTool,
+    writeTool,
+    editTool,
+    listTool,
+    deleteTool,
+    skillTool,
     webSearchTool,
     askUserTool,
-    readSkillTool,
     memoryReadTool,
     runSkillScriptTool,
     agentTool,
@@ -79,10 +82,10 @@ export class ToolHost {
           : "subagent is not available in this agent. Do not delegate. State the result in your final reply.";
       return { content, is_error: true };
     }
-    if (process.platform === "win32" && name === "bash") {
+    if (process.platform === "win32" && (name === "bash" || name === "powershell")) {
       return {
         content:
-          "Unknown tool: bash. This agent runs on Windows. Call powershell with PowerShell syntax and Windows paths.",
+          `Unknown tool: ${name}. This agent runs on Windows. Call shell with kind powershell, using PowerShell syntax and Windows paths.`,
         is_error: true,
       };
     }

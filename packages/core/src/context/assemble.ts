@@ -6,7 +6,6 @@ import {
   type SkillBodyAttachment,
   type SkillCatalogEntry,
 } from "../skills/prompt.js";
-import { compressMessages } from "./compress.js";
 import { messageTokenCost } from "./tokenBudget.js";
 import { buildOmittedResult } from "./elideSummary.js";
 import {
@@ -23,18 +22,22 @@ import { newId, nowIso } from "../ids.js";
 /** Arguments longer than this are replaced on the outbound copy after a successful write. */
 const TOOL_ARG_OMIT_THRESHOLD = 500;
 
-/** Token limits the runtime resolved before assembly. */
+/**
+ * Token limits the runtime may still pass in. Assembly no longer compresses
+ * history or stubs stale tool results; prepareContext owns that work.
+ * `historyTokenLimit` is ignored and kept so existing callers typecheck.
+ */
 export interface AssembleTokenBudget {
-  historyTokenLimit: number;
   toolResultKeepTokens: number;
+  historyTokenLimit?: number;
 }
 
 export type { ReadTarget } from "./readTarget.js";
 
-export type ElisionReason = "stale" | "overwritten" | "error";
+export type ElisionReason = "stale" | "overwritten" | "error" | "compacted";
 
 /**
- * Reports what this request did to read_file bodies. The parent runtime's
+ * Reports what this request did to read bodies. The parent runtime's
  * read guard owns the ledger; subagents and the explain pane pass nothing.
  */
 export interface RetentionSink {
@@ -126,18 +129,10 @@ export function assembleContext(
 ): AssembledContext {
   const systemContent = buildSystemContent(opts);
   // Outbound copy only. Disk jsonl stays complete.
+  // History is already compacted by prepareContext; do not elide or drop it here.
   const prepared = elidePriorReadSkills(elideStaleFailedWrites(elideSettledWrites([...opts.history, opts.currentUser])));
-  const keepCalls = currentTurnKeepIds(prepared, opts.budget.toolResultKeepTokens);
-  const viewed = elideStaleToolResults(prepared, keepCalls, opts.retention);
-  const history = viewed.slice(0, -1);
-  const currentUser = viewed[viewed.length - 1]!;
-  const compressed = compressMessages(history, {
-    tokenLimit: opts.budget.historyTokenLimit,
-    protectIds: protectIdsForCalls(viewed, keepCalls),
-    retention: opts.retention,
-  });
   // Repair after joining: orphans may sit at end of history with currentUser after them.
-  const repaired = repairToolCallPairs([...compressed, currentUser], (info: MissingToolResult) => ({
+  const repaired = repairToolCallPairs(prepared, (info: MissingToolResult) => ({
     id: newId("msg"),
     session_id: info.session_id,
     turn_id: info.turn_id,
@@ -164,11 +159,11 @@ function toolWriteSucceeded(m: Message): boolean {
   if (m.is_error === true) return false;
   if (m.is_error === false) return true;
   // Older rows did not store is_error. Only the success sentences this runtime writes count.
-  return /^Wrote \d+ chars to /.test(m.content) || /^Updated /.test(m.content);
+  return /^Wrote \d+ (chars|bytes)/.test(m.content) || /^Updated /.test(m.content);
 }
 
 function shrinkWriteCall(tc: ToolCall, outcome: "succeeded" | "failed"): ToolCall {
-  if (tc.function.name !== "write_file" && tc.function.name !== "str_replace") return tc;
+  if (tc.function.name !== "write" && tc.function.name !== "edit") return tc;
   if (tc.function.arguments.length <= TOOL_ARG_OMIT_THRESHOLD) return tc;
   let args: Record<string, unknown>;
   try {
@@ -194,24 +189,24 @@ function shrinkWriteCall(tc: ToolCall, outcome: "succeeded" | "failed"): ToolCal
  */
 function writeStubNote(name: string, path: string, args: Record<string, unknown>, failed: boolean): string {
   const tail = failed ? "这次调用失败，没有写入成功。" : "";
-  if (name === "write_file") {
+  if (name === "write") {
     const chars = typeof args.content === "string" ? args.content.length : 0;
-    return `此处原为 write_file 写入 ${path} 的内容，共 ${chars} 字，已从发给模型的副本中省略。这是系统说明，不是你发出的参数，不要照这个格式调用工具。需要内容时用 read_file 读取磁盘上的文件。${tail}`;
+    return `此处原为 write 写入 ${path} 的内容，共 ${chars} 字，已从发给模型的副本中省略。这是系统说明，不是你发出的参数，不要照这个格式调用工具。需要内容时用 read 读取磁盘上的文件。${tail}`;
   }
   const oldChars = typeof args.old_string === "string" ? args.old_string.length : 0;
   const newChars = typeof args.new_string === "string" ? args.new_string.length : 0;
   const all = args.replace_all === true ? "（全部替换）" : "";
-  return `此处原为 str_replace 修改 ${path} 的参数：旧文本 ${oldChars} 字，新文本 ${newChars} 字${all}，已从发给模型的副本中省略。这是系统说明，不是你发出的参数，不要照这个格式调用工具。${tail}`;
+  return `此处原为 edit 修改 ${path} 的参数：旧文本 ${oldChars} 字，新文本 ${newChars} 字${all}，已从发给模型的副本中省略。这是系统说明，不是你发出的参数，不要照这个格式调用工具。${tail}`;
 }
 
-/** Outbound copy only. read_skill results from earlier user turns become a one-line stub. */
+/** Outbound copy only. skill results from earlier user turns become a one-line stub. */
 export function elidePriorReadSkills(messages: Message[]): Message[] {
   let currentTurn = "";
   for (const message of messages) {
     if (message.role === "user") currentTurn = message.turn_id;
   }
   return messages.map((message) => {
-    if (message.role !== "tool" || message.name !== "read_skill" || message.is_error) return message;
+    if (message.role !== "tool" || message.name !== "skill" || message.is_error) return message;
     if (message.turn_id === currentTurn) return message;
     return { ...message, content: stubFromToolMessage(message) };
   });
@@ -232,7 +227,7 @@ function stubFromToolMessage(message: Message): string {
   return readSkillHistoryStub(name, relative);
 }
 
-/** Outbound copy only. Successful write_file / str_replace payloads become path + sizes. */
+/** Outbound copy only. Successful write / edit payloads become path + sizes. */
 export function elideSettledWrites(messages: Message[]): Message[] {
   const succeeded = new Set<string>();
   for (const m of messages) {
@@ -308,25 +303,15 @@ export function currentTurnKeepIds(messages: Message[], keepTokens: number): Set
   return ids;
 }
 
-function protectIdsForCalls(messages: Message[], callIds: ReadonlySet<string>): Set<string> {
-  const ids = new Set<string>();
-  if (callIds.size === 0) return ids;
-  for (const message of messages) {
-    if (message.role === "assistant" && message.tool_calls?.some((call) => callIds.has(call.id))) ids.add(message.id);
-    if (message.role === "tool" && message.tool_call_id && callIds.has(message.tool_call_id)) ids.add(message.id);
-  }
-  return ids;
-}
-
 function isBulkResult(name: string): boolean {
   return (
-    name === "read_file" ||
-    name === "list_dir" ||
-    name === "keyword_search" ||
+    name === "read" ||
+    name === "list" ||
+    name === "glob" ||
+    name === "grep" ||
     name === "web_search" ||
-    name === "powershell" ||
-    name === "bash" ||
-    name === "read_skill" ||
+    name === "shell" ||
+    name === "skill" ||
     name === "memory_read" ||
     name.startsWith("mcp__")
   );
@@ -362,7 +347,7 @@ function successfulWritePaths(messages: Message[]): Array<{ index: number; path:
   for (const message of messages) {
     if (message.role !== "assistant" || !message.tool_calls) continue;
     for (const call of message.tool_calls) {
-      if (call.function.name !== "write_file" && call.function.name !== "str_replace") continue;
+      if (call.function.name !== "write" && call.function.name !== "edit") continue;
       try {
         const args = JSON.parse(call.function.arguments) as { path?: unknown };
         if (typeof args.path === "string" && args.path.trim()) callPath.set(call.id, normPath(args.path));
@@ -381,15 +366,15 @@ function successfulWritePaths(messages: Message[]): Array<{ index: number; path:
 }
 
 function resultNote(name: string, overwritten: boolean, isError: boolean): string {
-  if (name === "powershell" || name === "bash") {
+  if (name === "shell") {
     return isError ? "这次调用失败。不要为了看旧输出而重跑。" : "不要为了看旧输出而重跑。下面保留了命令和结尾结果。";
   }
-  if (name === "web_search" || name === "keyword_search") {
+  if (name === "web_search" || name === "grep") {
     if (isError) return "这次调用失败。不要为了找回这次结果再搜同一查询。";
-    if (name === "keyword_search" && overwritten) {
+    if (name === "grep" && overwritten) {
       return "该路径之后被改过。若需要看当前内容，派 explore，不要自己再搜或分段重读。";
     }
-    if (name === "keyword_search") {
+    if (name === "grep") {
       return "下面是查询与命中路径的摘要。若还需要更多细节，派 explore 去搜索，不要自己再搜同一范围。";
     }
     return "下面是查询与要点的摘要。不要为了找回这次结果再搜同一查询。";
@@ -417,7 +402,7 @@ export function elideStaleToolResults(
     if (message.role !== "tool" || !message.name || !isBulkResult(message.name)) return message;
     if (message.tool_call_id && keepCalls.has(message.tool_call_id)) return message;
     if (message.content.length <= TOOL_ARG_OMIT_THRESHOLD) return message;
-    if (message.name === "read_skill" && message.is_error !== true) {
+    if (message.name === "skill" && message.is_error !== true) {
       retention?.onElided(
         message.name,
         readTargetFromArguments(message.tool_call_arguments),
@@ -442,11 +427,11 @@ export function elideStaleToolResults(
     const detail =
       message.name === "web_search"
         ? preview(argString(args, "query"))
-        : message.name === "powershell" || message.name === "bash"
+        : message.name === "shell"
           ? preview(argString(args, "command"))
           : message.name === "memory_read"
             ? preview(argString(args, "name"))
-            : message.name.startsWith("mcp__") || message.name === "read_skill"
+            : message.name.startsWith("mcp__") || message.name === "skill"
               ? ""
               : path;
     return {

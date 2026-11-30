@@ -162,7 +162,15 @@ export type RuntimeEvent =
   | { type: "held_user"; turn_id: string; session_id: string }
   | { type: "generated_images"; turn_id: string; message_id: string; images: ImageAttachment[] }
   | { type: "generated_videos"; turn_id: string; message_id: string; videos: VideoAttachment[] }
-  | { type: "generated_audios"; turn_id: string; message_id: string; audios: AudioAttachment[] };
+  | { type: "generated_audios"; turn_id: string; message_id: string; audios: AudioAttachment[] }
+  | {
+      type: "context_warning";
+      turn_id: string;
+      code: "context_high" | "compact_thrash";
+      message: string;
+      used_tokens: number;
+      warn_tokens: number;
+    };
 
 export interface TraceEvent {
   id: string;
@@ -191,6 +199,7 @@ export interface AgentConfig {
   bashTimeoutMs: number;
   maxSteps: number;
   maxToolOutputChars: number;
+  /** Character budget for skill body rendering and skill file reads. The read tool must not use this field; it has its own 25k-token / 256KB / 2000-line caps. */
   maxReadChars: number;
   maxSearchResults: number;
   /** Text context window. Missing means the model cannot send until configured. */

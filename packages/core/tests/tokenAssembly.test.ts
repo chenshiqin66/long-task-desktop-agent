@@ -38,7 +38,7 @@ describe("token assembly", () => {
     const call = {
       id: "c1",
       type: "function" as const,
-      function: { name: "read_file", arguments: JSON.stringify({ path: "a.ts" }) },
+      function: { name: "read", arguments: JSON.stringify({ path: "a.ts" }) },
     };
     const history: Message[] = [
       user("u1", "go"),
@@ -57,7 +57,7 @@ describe("token assembly", () => {
       session_id: "s",
       turn_id: "t1",
       role: "tool",
-      name: "read_file",
+      name: "read",
       tool_call_id: "c1",
       tool_call_arguments: call.function.arguments,
       content: "x".repeat(20_000),

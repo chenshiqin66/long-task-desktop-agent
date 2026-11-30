@@ -46,7 +46,7 @@ describe("instruction files", () => {
     const files = await readInstructionFiles({ home, workspacePath: workspace });
     expect(files.project?.state).toEqual({ kind: "truncated", chars: INSTRUCTION_CHAR_LIMIT + 120 });
     expect(files.project?.text).toBe(
-      `${"a".repeat(INSTRUCTION_CHAR_LIMIT)}\n\n正文在此截断。后面还有 120 字。需要后文时用 read_file 读 AGENTS.md。`,
+      `${"a".repeat(INSTRUCTION_CHAR_LIMIT)}\n\n正文在此截断。后面还有 120 字。需要后文时用 read 读 AGENTS.md。`,
     );
     expect(files.user.text.endsWith("正文在此截断。后面还有 5 字没有加载。")).toBe(true);
   });

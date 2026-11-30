@@ -2,11 +2,11 @@
 
 日期：2026-11-30
 
-> **状态：draft，未实施；内容并入终局设计。** 这是对 `read_file` / `keyword_search` / 定位工具 / 读取护栏的增量设计，不替换 token 上下文引擎。现行行为以 [架构与运行机制](../../architecture.md#上下文怎么装) 和代码为准。
+> **状态：已归档。** 终局设计见 [Agent 上下文与工具总体设计](../2026-11-30-agent-context-and-tooling-master-design.md)。这是对 `read_file` / `keyword_search` / 定位工具 / 读取护栏的增量设计历史稿，不替换 token 上下文引擎。现行行为以 [架构与运行机制](../../../architecture.md#上下文怎么装) 和代码为准。
 >
 > **终局修正：** `Read` 硬上限改为 **25,000 token**（参照 Claude Code），本文的 5,000 和 20,000 range budget 是旧 draft，不再作为最终值；新设计会重设 range 预算。
 >
-> **终局设计研究中：** 新的总体设计见 [Agent 上下文与工具总体设计](2026-11-30-agent-context-and-tooling-master-design.md)；本文只保留为研究素材，不作为最终规范。
+> **终局设计研究中：** 新的总体设计见 [Agent 上下文与工具总体设计](../2026-11-30-agent-context-and-tooling-master-design.md)；本文只保留为研究素材，不作为最终规范。
 
 ## 目录
 
@@ -20,7 +20,7 @@
 - 依赖 [Token 上下文引擎设计](2026-11-30-token-context-engine-design.md) Part B 的读取护栏、`toolResultKeepTokens` 和 `estimateTextTokens`。
 - 本文件是搜索优先工作流、`keyword_search` 升级、`find_files`、`read_file` token 上限和护栏调整的规范性实现规格。
 - 本文件**不**调整 token 预算、校准系数、默认轮上限；这些属于独立改动。`maxToolOutputChars` / `MAX_WRITE_CHARS` 保持不变。
-- 工具清单和权限说明同步到 [工具与权限](../../tools-and-permissions.md)；上下文说明同步到 [架构与运行机制](../../architecture.md#上下文怎么装)。
+- 工具清单和权限说明同步到 [工具与权限](../../../tools-and-permissions.md)；上下文说明同步到 [架构与运行机制](../../../architecture.md#上下文怎么装)。
 - 本文件可提交到 GitHub；`docs/context-and-tool-limits.md` 继续留在本地，不随本文件提交。
 
 ## 1. 问题

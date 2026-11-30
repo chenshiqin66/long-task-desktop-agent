@@ -33,7 +33,7 @@ async function* oneTool(step: number): AsyncIterable<LlmStreamChunk> {
     tool_call: {
       id: `call_${step}`,
       type: "function",
-      function: { name: SHELL_TOOL_NAME, arguments: JSON.stringify({ command: "echo hi" }) },
+      function: { name: SHELL_TOOL_NAME, arguments: JSON.stringify({ kind: process.platform === "win32" ? "powershell" : "bash", command: "echo hi" }) },
     },
   };
 }
@@ -112,7 +112,7 @@ describe("AgentRuntime", () => {
     expect(prompt).toContain("Choosing the type is the tool limit");
     expect(prompt).toContain("8 tool rounds");
     expect(prompt).toContain("16 tool rounds");
-    expect(prompt).toContain("keyword_search takes a path and every term");
+    expect(prompt).toContain("grep takes a path and every known term");
     expect(prompt).toContain("Run any verification command yourself");
     expect(prompt).toContain("call claim_task");
     expect(prompt).toContain("task_create does not run the step");
@@ -130,6 +130,16 @@ describe("AgentRuntime", () => {
     expect(prompt).toContain("Do not work around this");
     expect(prompt).toContain("ordinary coding and you should still do it");
     expect(prompt).toContain("Do not call tools for that request");
+  });
+
+  it("教模型使用新的搜索优先工具名", () => {
+    const prompt = buildDefaultSystemPrompt("/tmp/demo");
+    expect(prompt).toContain("Locate before you read");
+    expect(prompt).toContain("glob");
+    expect(prompt).toContain("grep");
+    expect(prompt).toContain("read");
+    expect(prompt).not.toContain("keyword_search");
+    expect(prompt).not.toContain("read_file");
   });
 
   let workspace: string;
@@ -496,7 +506,7 @@ describe("AgentRuntime", () => {
         {
           id: "call_orphan",
           type: "function",
-          function: { name: "write_file", arguments: "{}" },
+          function: { name: "write", arguments: "{}" },
         },
       ],
       created_at: new Date().toISOString(),

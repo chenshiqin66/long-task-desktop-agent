@@ -119,7 +119,7 @@ export interface LiveProviderPolicy {
   stubSubagents?: boolean;
 }
 
-const WRITE_TOOLS = new Set(["write_file", "str_replace", "delete_file"]);
+const WRITE_TOOLS = new Set(["write", "edit", "delete"]);
 
 /** How long a stubbed child waits before a joined parent call is released. */
 const STUB_JOIN_GRACE_MS = 15_000;

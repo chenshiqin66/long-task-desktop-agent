@@ -15,7 +15,7 @@
   - 线索：[架构与运行机制](architecture.md)「一轮提问怎么走」「Runtime 的生命周期」；`packages/core/src/runtime/agentRuntime.ts`。
 
 - [ ] **3. 为什么一个会话要写三份日志？它们分别回答什么问题、如何互指？**
-  - 覆盖点：`messages.jsonl`（模型的工作记忆）、`trace.jsonl`（审计）、`context.jsonl`（某次请求的真面目）；id 前缀与 `trace_id`、`request_id`、`context_id` 的关系；为什么裁剪只在发出去的副本上做；为什么不做按轮摘要。
+  - 覆盖点：`messages.jsonl`（模型的工作记忆）、`trace.jsonl`（审计）、`context.jsonl`（某次请求的真面目）；id 前缀与 `trace_id`、`request_id`、`context_id` 的关系；为什么会话原文只追加；90% 时摘要写在 `summaries/` 并只注入发出去的副本。
   - 线索：[数据模型](data-model.md)「三份日志」「标识与关系」。
 
 - [ ] **4. 配置和会话分别落盘在哪？agent home 的哈希隔离、认领和损坏处理怎么工作？**
@@ -33,8 +33,8 @@
   - 线索：[架构与运行机制](architecture.md)「一轮提问怎么走」第 5 步；`packages/core/src/tools/policy.ts`。
 
 - [ ] **7. 一次请求的上下文是怎么装出来的？超预算时先丢什么、保什么？**
-  - 覆盖点：system → 指令与记忆 → 技能目录 → 本轮技能正文 → 任务/批量提醒 → 历史 → 最后一条 → 补齐 → 媒体 → `tools` 的十段顺序；`historyTokenLimit` 只是历史预算，`inputTokenLimit` 才是发送前硬上限；四层降级（外置 / 摘要存根 / 最小请求 / 无工具）；`turnTokenLimit` 的 75% 提醒与停止；读取护栏的台账状态和 `read_thrash`；摘要存根规则、受保护结果、预算公式；图片/视频「只有最后一条用户消息 inline」。
-  - 线索：[架构与运行机制](architecture.md)「上下文怎么装」；`packages/core/src/context/assemble.ts`、`compress.ts`、`repairToolCalls.ts`。
+  - 覆盖点：组装前的 70/85/90/30 生命周期（microcompact、digest/摘要、回退、`compact_thrash`）；超过 85% 发 `context_warning`（`context_high`），抖动时再发可见的 `compact_thrash` 警告；`assembleContext` 是纯组装；system → 指令与记忆 → 技能目录 → 本轮技能正文 → 任务/批量提醒 → 历史 → 最后一条 → 补齐 → 媒体 → `tools` 的十段顺序；`inputTokenLimit` 才是发送前硬上限；四层降级（外置 / 摘要存根 / 最小请求 / 无工具）；`turnTokenLimit` 的 75% 提醒与停止；读取护栏的台账状态、`read_thrash` 和压缩后的 `summarized`；图片/视频「只有最后一条用户消息 inline」。摘要失败不阻塞主请求。
+  - 线索：[架构与运行机制](architecture.md)「上下文怎么装」、[上下文生命周期评测](context-eval.md)；`packages/core/src/context/lifecycle.ts`、`assemble.ts`、`compress.ts`、`repairToolCalls.ts`。
 
 - [ ] **8. 停止、出错、重启：三条失败路径各自做什么？**
   - 覆盖点：停止时挂起权限按拒绝、`taskkill /T /F`、合成结果收口、只影响本条会话；`llm_error` 不自动重试；工具错误变成 `is_error` 结果继续；重启后哪些状态还在、`deferred` 子代理怎么处理。
@@ -47,11 +47,11 @@
   - 线索：[工具与权限](tools-and-permissions.md)「分级与许可门」；`packages/core/src/runtime/permission.ts`、`askGate.ts`、`tools/policy.ts`。
 
 - [ ] **10. shell 命令怎么被分级？路径沙箱的边界在哪？安全模型哪些是「已知不做」的？**
-  - 覆盖点：命令分级的判定输入；文件工具只能在工作区内、`write_file` 拒绝已存在的符号链接；写类工具不碰 `.agent`；硬链接仍是已知缺口。
-  - 线索：[工具与权限](tools-and-permissions.md)「Shell 命令怎么分级」「文件工具的路径沙箱」「安全模型与已知边界」；`packages/core/src/tools/fsSandbox.ts`、`bash.ts`、`dangerous.ts`。
+  - 覆盖点：命令分级的判定输入；文件工具都走 PathPolicy，只能在允许根内、`write` 拒绝已存在的符号链接；写类工具不碰 `.agent`；`shell` 的命令字符串不做路径沙箱；硬链接仍是已知缺口。
+  - 线索：[工具与权限](tools-and-permissions.md)「Shell 命令怎么分级」「文件工具的路径策略」「安全模型与已知边界」；`packages/core/src/pathPolicy.ts`、`tools/bash.ts`、`tools/dangerous.ts`。
 
 - [ ] **11. 工具输出会在哪几个环节被截断？上限分别是多少、发生在写盘前还是写盘后？**
-  - 覆盖点：`maxReadChars`（默认 5 万）与 `maxToolOutputChars`（默认 2 万）；子代理回执 6000 字；截断发生在写入会话之前，和上下文预算丢弃是两个层次。
+  - 覆盖点：`read` 的 25,000 token / 256KB / 2000 行上限；`maxReadChars`（默认 5 万，用于技能正文渲染和 `skill` 附件，`read` 不使用）；`maxToolOutputChars`（默认 2 万）；子代理回执 6000 字；截断发生在写入会话之前，和上下文预算丢弃是两个层次。
   - 线索：[架构与运行机制](architecture.md)「上下文怎么装」末尾；`packages/core/src/tools/host.ts`。
 
 ## 四、子代理与任务
@@ -85,7 +85,7 @@
   - 线索：[MCP](mcp.md)；`packages/core/src/mcp/pool.ts`、`names.ts`、`redact.ts`；`packages/app/electron/mcpIpc.ts`。
 
 - [ ] **18. 技能和记忆分别如何进入上下文？为什么主会话不能写记忆？**
-  - 覆盖点：`SKILL.md` 格式、安装目录与停用名单、`/技能名` 注入与 8000 字截断、`read_skill`、技能脚本；记忆四类与两级 `AGENTS.md`；`user`/`feedback` 带正文、`project`/`reference` 只带一行；6000 字预算；后台提取固定走生文模型的回退链；`memory_read` 为什么只给子代理；提取游标 `memory-cursor.json`。
+  - 覆盖点：`SKILL.md` 格式、安装目录与停用名单、`/技能名` 注入与 8000 字截断、`skill`、技能脚本；记忆四类与两级 `AGENTS.md`；`user`/`feedback` 带正文、`project`/`reference` 只带一行；6000 字预算；后台提取固定走生文模型的回退链；`memory_read` 为什么只给子代理；提取游标 `memory-cursor.json`。
   - 线索：[技能](skills.md)、[记忆](memory.md)；`packages/core/src/skills/prompt.ts`、`memory/prompt.ts`、`extract.ts`；`packages/app/electron/memoryIpc.ts`。
 
 - [ ] **19. 工作台浏览器如何做到「网页碰不到应用」？标签怎么持久化、什么时候才加载？**

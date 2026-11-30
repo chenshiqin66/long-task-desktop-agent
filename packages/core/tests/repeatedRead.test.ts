@@ -75,37 +75,37 @@ describe("repeated reads", () => {
 
   it("the same read right after itself is answered with a note and not run again", async () => {
     const results = await run([
-      [callChunk("r1", "read_file", { path: "a.txt" })],
-      [callChunk("r2", "read_file", { path: "a.txt" })],
+      [callChunk("r1", "read", { path: "a.txt" })],
+      [callChunk("r2", "read", { path: "a.txt" })],
     ]);
-    expect(executed).toEqual(["read_file:a.txt"]);
+    expect(executed).toEqual(["read:a.txt"]);
     expect(results.get("r1")?.content).toContain("alpha");
     expect(results.get("r2")?.content).toMatch(/repeats the call just before it/);
   });
 
   it("a different read in between means the next read runs", async () => {
     await run([
-      [callChunk("r1", "read_file", { path: "a.txt" })],
-      [callChunk("r2", "read_file", { path: "b.txt" })],
-      [callChunk("r3", "read_file", { path: "a.txt" })],
+      [callChunk("r1", "read", { path: "a.txt" })],
+      [callChunk("r2", "read", { path: "b.txt" })],
+      [callChunk("r3", "read", { path: "a.txt" })],
     ]);
-    expect(executed).toEqual(["read_file:a.txt", "read_file:b.txt", "read_file:a.txt"]);
+    expect(executed).toEqual(["read:a.txt", "read:b.txt", "read:a.txt"]);
   });
 
   it("a blocked or write call between two identical reads means the second read runs", async () => {
     await run([
-      [callChunk("r1", "read_file", { path: "a.txt" })],
-      [callChunk("x", "bash", { command: "rm -rf /" })],
-      [callChunk("r2", "read_file", { path: "a.txt" })],
+      [callChunk("r1", "read", { path: "a.txt" })],
+      [callChunk("x", "shell", { kind: "bash", command: "rm -rf /" })],
+      [callChunk("r2", "read", { path: "a.txt" })],
     ]);
-    expect(executed).toEqual(["read_file:a.txt", "read_file:a.txt"]);
+    expect(executed).toEqual(["read:a.txt", "read:a.txt"]);
   });
 
   it("inside one response, a repeat of the read before it is not run", async () => {
     const results = await run([
-      [callChunk("r1", "read_file", { path: "a.txt" }), callChunk("r2", "read_file", { path: "a.txt" })],
+      [callChunk("r1", "read", { path: "a.txt" }), callChunk("r2", "read", { path: "a.txt" })],
     ]);
-    expect(executed).toEqual(["read_file:a.txt"]);
+    expect(executed).toEqual(["read:a.txt"]);
     expect(results.get("r1")?.content).toContain("alpha");
     expect(results.get("r2")?.content).toMatch(/repeats the call just before it/);
   });
@@ -115,15 +115,15 @@ describe("repeated reads", () => {
       workspacePath: workspace,
       config: config(),
       provider: scripted([
-        [callChunk("r1", "read_file", { path: "a.txt" })],
+        [callChunk("r1", "read", { path: "a.txt" })],
         TEXT,
-        [callChunk("r2", "read_file", { path: "a.txt" })],
+        [callChunk("r2", "read", { path: "a.txt" })],
         TEXT,
       ]),
     });
     const meta = await rt.createSession("repeat-turns");
     await rt.submit(meta.session_id, "first");
     await rt.submit(meta.session_id, "second");
-    expect(executed).toEqual(["read_file:a.txt", "read_file:a.txt"]);
+    expect(executed).toEqual(["read:a.txt", "read:a.txt"]);
   });
 });

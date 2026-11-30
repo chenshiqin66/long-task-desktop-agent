@@ -158,7 +158,7 @@ describe("task list", () => {
     expect(got.content).toContain("open blockers: (none)");
 
     const overwrite = await host.execute(
-      "write_file",
+      "write",
       JSON.stringify({
         path: `.agent/sessions/${sessionId}/tasks/1.json`,
         content: "{}",
@@ -168,7 +168,7 @@ describe("task list", () => {
     expect(overwrite.is_error).toBe(true);
     expect(overwrite.content).toMatch(/\.agent/);
     const removed = await host.execute(
-      "delete_file",
+      "delete",
       JSON.stringify({ path: `.agent/sessions/${sessionId}/tasks/2.json` }),
       ctx,
     );
@@ -478,7 +478,7 @@ describe("task list", () => {
                 id: "w1",
                 type: "function",
                 function: {
-                  name: "write_file",
+                  name: "write",
                   arguments: JSON.stringify({
                     path: "deploy-log.txt",
                     content: "starting deploy",
@@ -530,7 +530,7 @@ describe("task list", () => {
               id: "r1",
               type: "function",
               function: {
-                name: "list_dir",
+                name: "list",
                 arguments: JSON.stringify({ path: "." }),
               },
             },
