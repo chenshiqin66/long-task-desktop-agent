@@ -83,6 +83,9 @@ import {
   type SystemContentInput,
 } from "../context/assemble.js";
 import { projectAuditMessages, toolsFingerprint } from "../context/auditContext.js";
+import { prepareContext } from "../context/lifecycle.js";
+import { SUMMARY_MAX_TOKENS } from "../context/summaryPrompt.js";
+import { createSummaryStore } from "../context/summaryStore.js";
 import { prepareOutbound } from "../context/images.js";
 import {
   TURN_WARN_RATIO,
@@ -1408,6 +1411,34 @@ export class AgentRuntime {
     }
   }
 
+  private async summarizeForCompact(req: {
+    prompt: string;
+    maxTokens: number;
+    signal?: AbortSignal;
+  }): Promise<{ text: string; usage?: { promptTokens?: number; completionTokens?: number } }> {
+    let text = "";
+    let usage: { promptTokens?: number; completionTokens?: number } | undefined;
+    for await (const chunk of this.provider.chatStream({
+      messages: [
+        { role: "system", content: "Write a compact conversation summary. TEXT ONLY. Do not call tools." },
+        { role: "user", content: req.prompt },
+      ],
+      tools: [],
+      model: this.config.model,
+      maxTokens: req.maxTokens ?? SUMMARY_MAX_TOKENS,
+      signal: req.signal,
+    })) {
+      if (chunk.type === "text" && chunk.text) text += chunk.text;
+      else if (chunk.type === "usage" && chunk.usage) {
+        usage = {
+          promptTokens: chunk.usage.prompt_tokens,
+          completionTokens: chunk.usage.completion_tokens,
+        };
+      }
+    }
+    return { text, usage };
+  }
+
   /** One model loop. The caller has already appended the user message this request should answer. */
   private async runModelLoop(sessionId: string, turn_id: string): Promise<void> {
     if (await this.routeByKind(sessionId, turn_id)) return;
@@ -1456,10 +1487,39 @@ export class AgentRuntime {
           return;
         }
         const limits = resolution.limits;
+        const preparedContext = await prepareContext({
+          history: loopHistory.slice(0, -1),
+          currentUser,
+          fixedTokens: fixed.systemTokens + fixed.toolSchemaTokens,
+          limits,
+          currentTurnId: turn_id,
+          summary: (req) => this.summarizeForCompact(req),
+          summaryStore: createSummaryStore(this.workspacePath),
+          retention: this.retention,
+          signal: this.abort.signal,
+        });
+        if (preparedContext.level !== "normal") {
+          if (
+            !(await this.persistTrace(turn_id, {
+              session_id: sessionId,
+              turn_id,
+              type: "compact",
+              detail: {
+                pre_tokens: preparedContext.preTokens,
+                post_tokens: preparedContext.postTokens,
+                level: preparedContext.level,
+                summary_tokens: preparedContext.summaryTokens,
+                fallback: preparedContext.level === "fallback",
+              },
+            }))
+          ) {
+            return;
+          }
+        }
         this.turnLimits = limits;
         const ctx = assembleContext({
           ...systemInput,
-          history: loopHistory.slice(0, -1),
+          history: preparedContext.history,
           currentUser,
           budget: {
             historyTokenLimit: limits.historyTokenLimit,
@@ -1500,7 +1560,7 @@ export class AgentRuntime {
           turnId: turn_id,
           requestId,
           workspacePath: this.workspacePath,
-          rawMessages: loopHistory,
+          rawMessages: [...preparedContext.history, currentUser],
           sourceIndices: ctx.sourceIndices,
           prepared: {
             messages: apiMessages,

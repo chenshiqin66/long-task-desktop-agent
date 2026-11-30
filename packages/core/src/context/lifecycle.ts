@@ -98,7 +98,15 @@ export async function prepareContext(input: PrepareContextInput): Promise<Prepar
     return finish("digest", digestHistory, currentUser, fixedTokens, preTokens);
   }
 
-  if (summary) {
+  const summaryFloor = tokenTotal(
+    injectSummary(
+      recentMessages,
+      makeRecord({ sessionId, text: "s", oldTurnIds: old.map((group) => group.turnId) }),
+    ),
+    currentUser,
+    fixedTokens,
+  );
+  if (summary && summaryFloor <= limits.postCompactTargetTokens) {
     try {
       const prompt = buildSummaryPrompt(oldMessages, previous?.text);
       const response = await summary({ prompt, maxTokens: SUMMARY_MAX_TOKENS, signal });
