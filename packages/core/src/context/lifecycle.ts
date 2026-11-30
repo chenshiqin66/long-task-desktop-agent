@@ -40,6 +40,8 @@ export interface PrepareContextInput {
   summaryStore: SummaryStore;
   retention?: RetentionSink;
   signal?: AbortSignal;
+  /** Successful LLM summaries already done in this turn. */
+  compactAttempts?: number;
 }
 
 export interface PrepareContextResult {
@@ -48,6 +50,7 @@ export interface PrepareContextResult {
   preTokens: number;
   postTokens: number;
   summaryTokens: number;
+  traceReason?: "compact_thrash";
 }
 
 export async function prepareContext(input: PrepareContextInput): Promise<PrepareContextResult> {
@@ -83,6 +86,11 @@ export async function prepareContext(input: PrepareContextInput): Promise<Prepar
   });
   const recentMessages = recent.flatMap((group) => group.messages);
   const oldMessages = old.flatMap((group) => group.messages);
+  if ((input.compactAttempts ?? 0) >= 2) {
+    markSummarizedReads(oldMessages, microHistory, retention);
+    const trimmed = trimToLimit(recentMessages, currentUser, fixedTokens, limits.compactTriggerTokens, retention);
+    return finish("fallback", trimmed, currentUser, fixedTokens, preTokens, "compact_thrash");
+  }
   const digestText = buildTurnDigest(old);
   const sessionId = currentUser.session_id || microHistory[0]?.session_id || "s";
   const previous = await summaryStore.loadLatest(sessionId);
@@ -147,6 +155,7 @@ function finish(
   currentUser: Message,
   fixedTokens: number,
   preTokens: number,
+  traceReason?: PrepareContextResult["traceReason"],
 ): PrepareContextResult {
   const summaryMessage = history.find((message) => isSummaryContent(message.content));
   return {
@@ -155,6 +164,7 @@ function finish(
     preTokens,
     postTokens: tokenTotal(history, currentUser, fixedTokens),
     summaryTokens: summaryMessage ? messageTokenCost(summaryMessage) : 0,
+    ...(traceReason ? { traceReason } : {}),
   };
 }
 

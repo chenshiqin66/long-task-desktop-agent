@@ -100,16 +100,16 @@ flowchart LR
 
 ## 上下文怎么装
 
-`assembleContext`（`packages/core/src/context/assemble.ts`）组出这一次请求。主会话、子代理、解释侧栏三套循环共用它。请求体是 `messages` 加上并列的 `tools`。预算只按 token 估算；字符只用于工具载荷和少量内容整形阈值。没有按用户轮次把旧对话收成一条摘要。
+`prepareContext`（`packages/core/src/context/lifecycle.ts`）在组装前按生命周期压缩历史；`assembleContext`（`packages/core/src/context/assemble.ts`）再组出这一次请求。主会话的生文循环走完整生命周期；子代理、解释侧栏仍共用组装。请求体是 `messages` 加上并列的 `tools`。预算只按 token 估算；字符只用于工具载荷和少量内容整形阈值。
 
 **预算解析**（`context/tokenBudget.ts`）：
 
 - `contextWindowTokens` 是生文模型的必填窗口；缺失或小于 4096 时解析失败，不发请求。
 - `maxOutputTokens` 缺省取窗口的 5%，夹在 256 和 32000 之间；最小恢复模式降到 4000。
 - `inputTokenLimit = 窗口 − activeOutputTokens − max(2000, 窗口 × 5%)`，是发送前的硬上限。
-- `contextTargetTokens = min(窗口 × 25%, 250000, inputTokenLimit)`，是软目标，不追求塞满窗口。
-- `historyTokenLimit` 从软目标里扣掉 system、tools schema、媒体估算、当前消息和 100 token 余量；`toolResultKeepTokens` 是它的一半。
-- `turnTokenLimit` 缺省为目标 × 4，控制一轮累计的 prompt + completion。
+- 生命周期阈值按 `inputTokenLimit` 计算：70% 触发 microcompact，85% 警告，90% 触发 digest/摘要；压缩后目标约为窗口的 30%（`postCompactTargetTokens`，兼容别名 `contextTargetTokens`）。不再使用「窗口 × 25%」或 250000 封顶作为每请求软目标。
+- `historyTokenLimit` 是 `postCompactHistoryLimit` 的别名，从 30% 目标里扣掉 system、tools schema、媒体估算、当前消息和 100 token 余量；`toolResultKeepTokens` 是它的一半。组装阶段不再按这个上限自行丢弃历史。
+- `turnTokenLimit` 缺省为窗口 × 4，控制一轮累计的 prompt + completion；若配置了该字段则按配置值使用。
 
 **估算**：ASCII 按 4 字/token，CJK 按 1 字/token，其它非 ASCII 按 2 字/token，JSON 按 3 字/token；每条消息固定 4 token；图片 2000，视频 50000。估算乘 `calibrationFactor`（按 `baseUrl|model` 从 `usage.prompt_tokens` 学习，钳在 1.0–3.0）和 1.1 安全系数；校准只允许调大。组装前先算固定部分，发出前再对 `prepareOutbound` 的结果做第二遍估算；超过 `inputTokenLimit` 不发送。
 
@@ -129,18 +129,17 @@ flowchart LR
 | 9 | 图片、视频和音频 | 记录里只存相对路径。Chat 出站时：只有最后一条带图/视的用户消息可 inline；更早的图/视/音与助手媒体换成带路径的说明；音频永不 inline。生图/生视频/TTS 只发本轮。只有媒体、没有文字时，用「请看图片。」「请看视频。」「请看音频附件。」或「请看附件。」作为正文 |
 | 10 | `tools` 数组 | 本轮开始时拍快照，和 `messages` 并列，不写入 `system`。工具 schema 计入 token 估算，并从 `historyTokenLimit` 里扣掉。内置工具原样。MCP 说明截到 800 字，参数 Schema 不截断。子代理和解释侧栏的表里没有 `mcp__` 和 `memory_read` |
 
-**历史的处理，全部只在发出去的副本上做，按这个顺序：**
+**生命周期（组装前，`prepareContext`），只改发出去的副本：**
 
-| 步骤 | 规则 |
-| --- | --- |
-| 省略已落盘的写入 | 成功的 `write` / `edit` 参数超过 500 字时，只留路径和字数 |
-| 省略已经看过的失败写入 | 失败的 `write` / `edit` 参数超过 500 字时，下一次请求仍带全文，方便重试。模型已经回复过之后，再往后的请求只留路径、字数，并带 `succeeded: false` |
-| 省略早先读过的技能 | 之前用户轮次里 `skill` 的结果换成「此前读过技能 X 的正文。需要时再调用 skill。」同一用户轮次里，超出当前轮结果预算的 `skill` 全文也换成这一句 |
-| 省略已经用过的工具结果 | 最新一批的结果无条件保留。当前轮其余结果从新到旧累加 `messageTokenCost`，超过 `toolResultKeepTokens` 就停，更旧的按下面的规则省略。之前用户轮的 `read`、`memory_read`、`list`、`grep`、`web_search`、`powershell` / `bash`、`mcp__*` 正文超过 500 字的，换成一段不超过 600 字的摘要存根：工具名、路径或命令、原文字数，再加上从原文抽出的要点（标题或签名、命令结尾、搜索命中路径等）。提示改为若还需要更多细节就派 explore，不要自己分段重读；命令类仍写明不要为了看旧输出而重跑。`ask_user`、`task_*`、`subagent` 的结果不缩短 |
-| token 上限 | 历史按 `historyTokenLimit` 丢弃：先整对丢掉最旧的工具往返（助手消息和对应的 tool 消息一起走），再整条丢掉更旧的消息。`tool_calls` 的参数也计入。最早的一条真实用户消息，以及受保护的消息（最新一批、当前轮预算内的结果），超预算也保持原文。不从正文中间切开。最后一条消息不参与这一步 |
-| 补齐 | 没有结果的工具调用补一条合成的 tool 消息，避免请求因调用和结果不成对而失败。补出来的消息不计入预算 |
+- 预估 token（历史 + 当前用户 + 固定部分）不超过 70%：不压缩。
+- 超过 70%、仍不超过 90%：microcompact，把未保护的旧工具结果换成 cleared 存根。清理 `read` 结果时把台账标成 `summarized`（整读拒绝，区间读允许）。
+- 超过 90%：按 turn 边界切开；能压到约 30% 就注入确定性 digest，否则用当前模型做 9 段摘要。失败、空、超长，或最短摘要也进不了 30% 时，回退 digest 或确定性删除。摘要失败不阻塞主请求。
+- 同一轮成功摘要 2 次后若仍超过 90%，不再自动摘要，改为确定性裁剪，并写 `compact_thrash` trace。
+- 磁盘上的 `messages.jsonl` 仍只追加。摘要写在 `.agent/sessions/<sessionId>/summaries/`，只注入发出去的副本；摘要是背景，不是新的用户指令。
 
-`historyTokenLimit` 只是第 6 段历史的预算，不是整个请求的硬上限。`system`、`tools`、媒体和当前消息都可能让实际请求超过它，所以发送前以第二遍估算 + `inputTokenLimit` 为准。超过时按四层降级：
+**组装（`assembleContext`）是纯组装：** 不再自行 microcompact，也不再按 `historyTokenLimit` 丢弃历史。仍会在副本上省略已落盘的写入、已经看过的失败写入、早先读过的技能，并给没有结果的工具调用补一条合成失败。
+
+发送前以第二遍估算 + `inputTokenLimit` 为准。超过时按四层降级：
 
 1. 主动外置到 `.agent/sessions/<sessionId>/overflow/<turnId>/<requestId>/`，写 `manifest.md`、`transcript.txt`、大结果原文和当前消息；出站副本不再逐条发送，`system` 末尾加清单说明。
 2. 内容降级：最新一批之前的结果先换摘要，再把最新一批从大到小换摘要，最后换一行存根。

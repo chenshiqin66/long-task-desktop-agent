@@ -347,6 +347,8 @@ export class AgentRuntime {
   private currentReadTurnId: string | null = null;
   /** The limits of the most recent request; the read guard needs toolResultKeepTokens. */
   private turnLimits: TokenLimits | null = null;
+  /** Successful LLM summaries already done in this model loop. */
+  private compactAttempts = 0;
   /** Prompt + completion tokens charged to the current runModelLoop turn. */
   private turnTokensUsed = 0;
   private turnLimitWarned = false;
@@ -1447,6 +1449,7 @@ export class AgentRuntime {
     await this.loadTurnMemory();
     this.turnTokensUsed = 0;
     this.turnLimitWarned = false;
+    this.compactAttempts = 0;
     this.currentReadTurnId = turn_id;
     this.readGuard.resetTurn();
     this.readThrash.resetTurn();
@@ -1494,23 +1497,27 @@ export class AgentRuntime {
           fixedTokens: fixed.systemTokens + fixed.toolSchemaTokens,
           limits,
           currentTurnId: turn_id,
+          compactAttempts: this.compactAttempts,
           summary: (req) => this.summarizeForCompact(req),
           summaryStore: createSummaryStore(this.workspacePath),
           retention: this.retention,
           signal: this.abort.signal,
         });
+        if (preparedContext.level === "summary") this.compactAttempts += 1;
         if (preparedContext.level !== "normal") {
+          const traceType = preparedContext.traceReason === "compact_thrash" ? "compact_thrash" : "compact";
           if (
             !(await this.persistTrace(turn_id, {
               session_id: sessionId,
               turn_id,
-              type: "compact",
+              type: traceType,
               detail: {
                 pre_tokens: preparedContext.preTokens,
                 post_tokens: preparedContext.postTokens,
                 level: preparedContext.level,
                 summary_tokens: preparedContext.summaryTokens,
                 fallback: preparedContext.level === "fallback",
+                reason: preparedContext.traceReason,
               },
             }))
           ) {

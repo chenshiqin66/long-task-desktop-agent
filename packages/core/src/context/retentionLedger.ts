@@ -86,7 +86,7 @@ export function createRetentionLedger(): RetentionLedger {
       row.rangeChars += chars;
       if (row.firstReadStep === null) row.firstReadStep = step;
     },
-    onElided(keyOrToolName, target?, _callId?, _turnId?, _reason?) {
+    onElided(keyOrToolName: string, target?: ReadTarget | null, _callId?: string, _turnId?: string, _reason?: ElisionReason) {
       const key = elidedKey(keyOrToolName, target);
       if (!key) return;
       states.set(key, "summarized");

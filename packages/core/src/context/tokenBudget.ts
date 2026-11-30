@@ -292,12 +292,10 @@ export function resolveTokenLimits(input: {
   const normalHistoryLimit = Math.max(0, compactTriggerTokens - reserved);
   const postCompactHistoryLimit = Math.max(0, postCompactTargetTokens - reserved);
   const toolResultKeepTokens = Math.floor(postCompactHistoryLimit * TOOL_RESULT_KEEP_RATIO);
-  const turnTokenLimit = Math.max(
+  const turnTokenLimit =
     typeof input.model.turnTokenLimit === "number" && Number.isFinite(input.model.turnTokenLimit)
       ? Math.floor(input.model.turnTokenLimit)
-      : TURN_LIMIT_MULTIPLIER * window,
-    compactTriggerTokens,
-  );
+      : Math.max(TURN_LIMIT_MULTIPLIER * window, compactTriggerTokens);
 
   return {
     ok: true,

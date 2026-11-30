@@ -196,4 +196,31 @@ describe("prepareContext", () => {
     expect(out.history.find((m) => m.id === "u2")?.content).toBe("go");
     expect(out.postTokens).toBeLessThan(out.preTokens);
   });
+
+  it("连续回填时第二次后不再摘要", async () => {
+    let summaryCalls = 0;
+    const out = await prepareContext({
+      ...bigInput(),
+      compactAttempts: 2,
+      summary: async () => {
+        summaryCalls += 1;
+        return { text: "summary" };
+      },
+    });
+    expect(out.level).toBe("fallback");
+    expect(out.traceReason).toBe("compact_thrash");
+    expect(summaryCalls).toBe(0);
+  });
 });
+
+function bigInput() {
+  return {
+    history: bigHistory(),
+    currentUser: user("u", "t"),
+    fixedTokens: 0,
+    limits: compactLimits(),
+    currentTurnId: "t",
+    summary: async () => ({ text: "summary" }),
+    summaryStore: fakeStore(),
+  };
+}
