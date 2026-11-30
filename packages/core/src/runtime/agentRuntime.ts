@@ -444,17 +444,18 @@ export class AgentRuntime {
     this.readGuard = createReadGuard();
     this.readThrash = createReadThrashDetector();
     this.retention = {
-      onElided: (toolName, target, _callId, turnId, reason) => {
-        if (toolName !== READ_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
-        if (reason !== "stale") return;
-        this.readGuard.ledger.onElided(readTargetKey(target));
+      onElided: (toolName, target, callId, turnId, reason) => {
+        if (toolName !== READ_TOOL_NAME || !target) return;
+        if (reason === "stale" && turnId !== this.currentReadTurnId) return;
+        if (reason !== "stale" && reason !== "compacted") return;
+        this.readGuard.ledger.onElided(toolName, target, callId, turnId, reason);
       },
       onDropped: (toolName, target, _callId, turnId) => {
         if (toolName !== READ_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
         this.readGuard.ledger.onDropped(readTargetKey(target));
       },
-      onForcedSummary: (toolName, target, _callId, turnId) => {
-        if (toolName !== READ_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
+      onForcedSummary: (toolName, target, _callId, _turnId) => {
+        if (toolName !== READ_TOOL_NAME || !target) return;
         this.readGuard.ledger.onElided(readTargetKey(target));
       },
       onOffloaded: (toolName, target, turnId) => {
@@ -2702,6 +2703,7 @@ export class AgentRuntime {
         full_reads: refusal.stats.fullReads,
         range_reads: refusal.stats.rangeReads,
         range_chars: refusal.stats.rangeChars,
+        range_tokens: refusal.stats.rangeTokens,
       },
     });
   }

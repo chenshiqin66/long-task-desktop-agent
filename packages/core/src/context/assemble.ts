@@ -34,7 +34,7 @@ export interface AssembleTokenBudget {
 
 export type { ReadTarget } from "./readTarget.js";
 
-export type ElisionReason = "stale" | "overwritten" | "error";
+export type ElisionReason = "stale" | "overwritten" | "error" | "compacted";
 
 /**
  * Reports what this request did to read bodies. The parent runtime's

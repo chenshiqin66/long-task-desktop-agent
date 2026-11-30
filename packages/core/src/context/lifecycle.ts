@@ -1,5 +1,6 @@
 import type { Message } from "../types.js";
 import type { RetentionSink } from "./assemble.js";
+import { readTargetFromArguments } from "./readTarget.js";
 import { compressMessages } from "./compress.js";
 import { microcompactToolResults } from "./microcompact.js";
 import { injectSummary, isSummaryContent } from "./summaryInjection.js";
@@ -57,7 +58,7 @@ export async function prepareContext(input: PrepareContextInput): Promise<Prepar
     return { history: input.history, level: "normal", preTokens, postTokens: preTokens, summaryTokens: 0 };
   }
 
-  const micro = microcompactToolResults({ messages: input.history, currentTurnId });
+  const micro = microcompactToolResults({ messages: input.history, currentTurnId, retention });
   const microHistory = micro.changed ? micro.messages : input.history;
   const afterMicro = tokenTotal(microHistory, currentUser, fixedTokens);
   if (afterMicro <= limits.compactTriggerTokens) {
@@ -92,6 +93,7 @@ export async function prepareContext(input: PrepareContextInput): Promise<Prepar
   });
   const digestHistory = injectSummary(recentMessages, digestRecord);
   const digestPost = tokenTotal(digestHistory, currentUser, fixedTokens);
+  markSummarizedReads(oldMessages, microHistory, retention);
 
   if (old.length > 0 && digestPost <= limits.postCompactTargetTokens) {
     await summaryStore.save(digestRecord);
@@ -193,4 +195,27 @@ function makeRecord(opts: {
     promptVersion: SUMMARY_PROMPT_VERSION,
     createdAt: new Date().toISOString(),
   };
+}
+
+function markSummarizedReads(
+  messages: readonly Message[],
+  history: readonly Message[],
+  retention?: RetentionSink,
+): void {
+  if (!retention) return;
+  const targets = new Map<string, { path: string; skill?: string }>();
+  for (const message of history) {
+    if (message.role !== "assistant" || !message.tool_calls) continue;
+    for (const call of message.tool_calls) {
+      const target = readTargetFromArguments(call.function.arguments);
+      if (target) targets.set(call.id, target);
+    }
+  }
+  for (const message of messages) {
+    if (message.role !== "tool" || message.name !== "read") continue;
+    const target =
+      readTargetFromArguments(message.tool_call_arguments) ??
+      (message.tool_call_id ? targets.get(message.tool_call_id) ?? null : null);
+    retention.onForcedSummary("read", target, message.tool_call_id ?? "", message.turn_id, "summary");
+  }
 }

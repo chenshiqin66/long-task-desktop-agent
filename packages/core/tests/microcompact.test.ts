@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MICROCOMPACT_KEEP_RESULTS, microcompactToolResults } from "../src/context/microcompact.js";
+import type { RetentionSink } from "../src/context/assemble.js";
 import type { Message, ToolCall } from "../src/types.js";
 
 const created = "2026-11-30T00:00:00.000Z";
@@ -132,6 +133,29 @@ describe("microcompactToolResults", () => {
     expect(out.changed).toBe(false);
     expect(out.clearedCalls).toEqual([]);
     expect(out.messages.find((m) => m.tool_call_id === "c2")?.content).toBe("y");
+  });
+
+  it("notifies retention when a read result is cleared", () => {
+    const elided: unknown[] = [];
+    const retention: RetentionSink = {
+      onElided(...args) {
+        elided.push(args);
+      },
+      onDropped() {},
+      onForcedSummary() {},
+      onOffloaded() {},
+    };
+    const messages = [
+      user("u1", "t1"),
+      assistantCall("a1", "t1", "c1", "read", { path: "a.ts" }),
+      toolResult("r1", "t1", "c1", "read", "x".repeat(5000)),
+      user("u2", "t2"),
+      assistantCall("a2", "t2", "c2", "grep", { path: ".", pattern: "x" }),
+      toolResult("r2", "t2", "c2", "grep", "hit"),
+    ];
+    const out = microcompactToolResults({ messages, currentTurnId: "t2", retention });
+    expect(out.clearedCalls).toEqual(["c1"]);
+    expect(elided).toEqual([["read", { path: "a.ts" }, "c1", "t1", "compacted"]]);
   });
 });
 

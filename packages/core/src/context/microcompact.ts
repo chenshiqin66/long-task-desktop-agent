@@ -1,5 +1,7 @@
 import { isTaskTool } from "../tools/taskTools.js";
 import type { Message } from "../types.js";
+import type { RetentionSink } from "./assemble.js";
+import { readTargetFromArguments } from "./readTarget.js";
 
 export const MICROCOMPACT_KEEP_RESULTS = 5;
 
@@ -12,8 +14,9 @@ export interface MicrocompactResult {
 export function microcompactToolResults(input: {
   messages: readonly Message[];
   currentTurnId: string;
+  retention?: RetentionSink;
 }): MicrocompactResult {
-  const { messages, currentTurnId } = input;
+  const { messages, currentTurnId, retention } = input;
   const latestBatchIds = currentTurnLatestBatchIds(messages, currentTurnId);
   const recentIds = currentTurnRecentResultIds(messages, currentTurnId);
   const callMeta = indexToolCalls(messages);
@@ -30,6 +33,12 @@ export function microcompactToolResults(input: {
     const stub = buildClearedStub(name, args, message.content.length);
     if (message.content === stub) return message;
     if (callId) clearedCalls.push(callId);
+    if (name === "read") {
+      const target =
+        readTargetFromArguments(JSON.stringify(args)) ??
+        (typeof args.path === "string" && args.path.trim() ? { path: String(args.path).trim() } : null);
+      retention?.onElided("read", target, callId ?? "", message.turn_id, "compacted");
+    }
     return { ...message, content: stub };
   });
   return { messages: next, changed: clearedCalls.length > 0, clearedCalls };

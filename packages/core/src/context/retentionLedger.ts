@@ -1,3 +1,4 @@
+import type { ElisionReason } from "./assemble.js";
 import { readTargetKey, type ReadTarget } from "./readTarget.js";
 
 export type RetentionState =
@@ -29,6 +30,13 @@ export interface RetentionLedger {
   onFullRead(key: string, callId: string, step: number, retained: boolean): void;
   onRangeRead(key: string, callId: string, tokens: number, step: number, chars?: number): void;
   onElided(key: string): void;
+  onElided(
+    toolName: string,
+    target: ReadTarget | null,
+    callId: string,
+    turnId: string,
+    reason: ElisionReason,
+  ): void;
   onDropped(key: string): void;
   onOffloaded(key: string): void;
   onModified(key: string): void;
@@ -78,7 +86,9 @@ export function createRetentionLedger(): RetentionLedger {
       row.rangeChars += chars;
       if (row.firstReadStep === null) row.firstReadStep = step;
     },
-    onElided(key) {
+    onElided(keyOrToolName, target?, _callId?, _turnId?, _reason?) {
+      const key = elidedKey(keyOrToolName, target);
+      if (!key) return;
       states.set(key, "summarized");
     },
     onDropped(key) {
@@ -97,4 +107,12 @@ export function createRetentionLedger(): RetentionLedger {
       stats.clear();
     },
   };
+}
+
+function elidedKey(keyOrToolName: string, target?: ReadTarget | null): string | undefined {
+  if (target && typeof target.path === "string" && target.path.trim()) {
+    if (keyOrToolName !== "read") return undefined;
+    return readTargetKey(target);
+  }
+  return keyOrToolName;
 }

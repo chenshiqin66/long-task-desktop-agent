@@ -190,6 +190,15 @@ describe("read guard", () => {
     expect(guard.beforeRead({ key, fullRead: true, step: 2 }).allow).toBe(true);
     expect(guard.ledger.stats(key).fullReads).toBe(0);
   });
+
+  it("microcompact 清理 read 结果后，整读被拒、区间读允许", () => {
+    const ledger = createRetentionLedger();
+    const guard = createReadGuard({ ledger });
+    ledger.onElided("read", { path: "a.ts" }, "c1", "t1", "compacted");
+    const key = ledger.key({ path: "a.ts" });
+    expect(guard.beforeRead({ key, fullRead: true, step: 1 }).allow).toBe(false);
+    expect(guard.beforeRead({ key, fullRead: false, step: 2 }).allow).toBe(true);
+  });
 });
 
 describe("read thrash", () => {
