@@ -38,16 +38,32 @@ function messageText(message: LlmChatRequest["messages"][number]): string {
   return message.content.map((part) => ("text" in part ? part.text : "")).join("");
 }
 
+async function* toolCallThenEnd(id: string, name: string, args: Record<string, unknown>): AsyncIterable<LlmStreamChunk> {
+  yield {
+    type: "tool_call_delta",
+    tool_call: { id, type: "function", function: { name, arguments: JSON.stringify(args) } },
+  };
+  yield { type: "usage", usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } };
+}
+
 class FakeProvider implements LlmProvider {
   requests: LlmChatRequest[] = [];
+  private mainCalls = 0;
 
-  constructor(private readonly failSummary = false) {}
+  constructor(
+    private readonly failSummary = false,
+    private readonly toolThenText = false,
+  ) {}
 
   chatStream(req: LlmChatRequest): AsyncIterable<LlmStreamChunk> {
     this.requests.push(req);
     if (isSummaryRequest(req)) {
       if (this.failSummary) throw new Error("summary failed");
       return textOnly("summary");
+    }
+    this.mainCalls += 1;
+    if (this.toolThenText && this.mainCalls === 1) {
+      return toolCallThenEnd("c_stub", "nope", {});
     }
     return textOnly("hello");
   }
@@ -137,5 +153,31 @@ describe("runtime context lifecycle", () => {
       true,
     );
     expect(provider.requests.some((req) => !isSummaryRequest(req))).toBe(true);
+  });
+
+  it("85% 发一次 context_warning，摘要后不重复", async () => {
+    const provider = new FakeProvider(false, true);
+    const store = new SessionStore(workspace);
+    const rt = new AgentRuntime({
+      workspacePath: workspace,
+      config: config(),
+      provider,
+      store,
+      systemPrompt: "You are a test agent.",
+      tools: new ToolHost([]),
+      skillsRoot: join(workspace, "skills"),
+      calibration: { factorFor: () => 1, update: async () => {} },
+    });
+    const events: RuntimeEvent[] = [];
+    rt.onEvent((event: RuntimeEvent) => {
+      events.push(event);
+    });
+    const meta = await rt.createSession("lifecycle");
+    await seedBigHistory(store, meta.session_id);
+    await rt.submit(meta.session_id, "go");
+    const warnings = events.filter((e) => e.type === "context_warning" && e.code === "context_high");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toContain("上下文");
+    expect(provider.requests.filter((req) => !isSummaryRequest(req)).length).toBeGreaterThanOrEqual(2);
   });
 });

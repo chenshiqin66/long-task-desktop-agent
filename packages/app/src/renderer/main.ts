@@ -5944,6 +5944,10 @@ window.agent.onEvent((e) => {
       void refreshSessions();
       return;
     }
+    if (e.type === "context_warning") {
+      if (onScreen && typeof e.message === "string") showToast(e.message, 4000);
+      return;
+    }
     const decision = decideEvent(run.gate, onScreen ? currentSessionId : null, e);
     run.gate = decision.next;
     if (!decision.paint && !decision.keep && !decision.stashFor) return;

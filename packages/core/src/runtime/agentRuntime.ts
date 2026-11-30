@@ -349,6 +349,8 @@ export class AgentRuntime {
   private turnLimits: TokenLimits | null = null;
   /** Successful LLM summaries already done in this model loop. */
   private compactAttempts = 0;
+  /** Context warning already emitted this model loop. */
+  private contextWarned = false;
   /** Prompt + completion tokens charged to the current runModelLoop turn. */
   private turnTokensUsed = 0;
   private turnLimitWarned = false;
@@ -1450,6 +1452,7 @@ export class AgentRuntime {
     this.turnTokensUsed = 0;
     this.turnLimitWarned = false;
     this.compactAttempts = 0;
+    this.contextWarned = false;
     this.currentReadTurnId = turn_id;
     this.readGuard.resetTurn();
     this.readThrash.resetTurn();
@@ -1504,6 +1507,17 @@ export class AgentRuntime {
           signal: this.abort.signal,
         });
         if (preparedContext.level === "summary") this.compactAttempts += 1;
+        if (!this.contextWarned && preparedContext.preTokens > limits.compactWarnTokens) {
+          this.contextWarned = true;
+          this.emit({
+            type: "context_warning",
+            turn_id,
+            code: "context_high",
+            message: `上下文已超过警告线（${preparedContext.preTokens}/${limits.compactWarnTokens} tokens），接近压缩触发点。`,
+            used_tokens: preparedContext.preTokens,
+            warn_tokens: limits.compactWarnTokens,
+          });
+        }
         if (preparedContext.level !== "normal") {
           const traceType = preparedContext.traceReason === "compact_thrash" ? "compact_thrash" : "compact";
           if (

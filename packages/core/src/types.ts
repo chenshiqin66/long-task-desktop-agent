@@ -162,7 +162,15 @@ export type RuntimeEvent =
   | { type: "held_user"; turn_id: string; session_id: string }
   | { type: "generated_images"; turn_id: string; message_id: string; images: ImageAttachment[] }
   | { type: "generated_videos"; turn_id: string; message_id: string; videos: VideoAttachment[] }
-  | { type: "generated_audios"; turn_id: string; message_id: string; audios: AudioAttachment[] };
+  | { type: "generated_audios"; turn_id: string; message_id: string; audios: AudioAttachment[] }
+  | {
+      type: "context_warning";
+      turn_id: string;
+      code: "context_high" | "compact_thrash";
+      message: string;
+      used_tokens: number;
+      warn_tokens: number;
+    };
 
 export interface TraceEvent {
   id: string;
