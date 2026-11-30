@@ -112,7 +112,7 @@ describe("AgentRuntime", () => {
     expect(prompt).toContain("Choosing the type is the tool limit");
     expect(prompt).toContain("8 tool rounds");
     expect(prompt).toContain("16 tool rounds");
-    expect(prompt).toContain("keyword_search takes a path and every term");
+    expect(prompt).toContain("grep takes a path and every known term");
     expect(prompt).toContain("Run any verification command yourself");
     expect(prompt).toContain("call claim_task");
     expect(prompt).toContain("task_create does not run the step");
@@ -130,6 +130,16 @@ describe("AgentRuntime", () => {
     expect(prompt).toContain("Do not work around this");
     expect(prompt).toContain("ordinary coding and you should still do it");
     expect(prompt).toContain("Do not call tools for that request");
+  });
+
+  it("教模型使用新的搜索优先工具名", () => {
+    const prompt = buildDefaultSystemPrompt("/tmp/demo");
+    expect(prompt).toContain("Locate before you read");
+    expect(prompt).toContain("glob");
+    expect(prompt).toContain("grep");
+    expect(prompt).toContain("read");
+    expect(prompt).not.toContain("keyword_search");
+    expect(prompt).not.toContain("read_file");
   });
 
   let workspace: string;

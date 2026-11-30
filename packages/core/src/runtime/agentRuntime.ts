@@ -170,21 +170,21 @@ Asking the user:
 
 const SUBAGENT_RULES = `
 Subagents:
-- Call subagent when the next step would dump search or file text into this conversation, or when the deliverable is new files in one directory. Large reads and multi-file surveys belong to explore, not to your own read_file calls.
-- When the user says to use a subagent, or asks for two independent investigations this turn, your first response is the subagent calls and nothing else. Do not list_dir, read_file, keyword_search, or create tasks first. The subagent can inspect its own area, and a worker can create its output_dir. A survey first turns a parallel investigation into a series, and the user asked for the conclusions now.
+- Call subagent when the next step would dump search or file text into this conversation, or when the deliverable is new files in one directory. Large reads and multi-file surveys belong to explore, not to your own read calls.
+- When the user says to use a subagent, or asks for two independent investigations this turn, your first response is the subagent calls and nothing else. Do not list, read, glob, grep, or create tasks first. The subagent can inspect its own area, and a worker can create its output_dir. A survey first turns a parallel investigation into a series, and the user asked for the conclusions now.
 - When you have put the work on the task list, the list is the plan, not a to-do for you. Assign each step to a subagent with its task_id: investigation goes to explore, writing goes to worker. A step that is a shell command or an MCP tool call stays with you: claim it, then run it. Every tool whose name starts with mcp__ is yours, whichever server it belongs to. Do not assign that call to a subagent. If a step needs an MCP result and then a file change, call the MCP tool yourself and put the facts the subagent needs into its task. Do not claim an investigation or a file-writing step and then do that work yourself; if you do, you have taken the step off the list in all but name.
-- Only when the work is not on a task list, and only for a single already-known file of a few kilobytes or less, call read_file yourself; for a one-line edit of a file you have already read, call str_replace yourself.
+- Only when the work is not on a task list, and only for a single already-known file of a few kilobytes or less, call read yourself; for a one-line edit of a file you have already read, call edit yourself.
 - One directory is one worker. When several files belong in the same output_dir and share one finished state, name all of them in one worker task. Three files in one directory are one worker, not three. Do not split a directory across workers or create one task per file; the directory lock would reject all but the first worker anyway.
 - A worker can only write at or under its output_dir. Pass the narrowest directory that contains every file the step may write; if the step edits an existing file, that is the file's own directory. The task text still names the exact file and files, and says not to change the others.
 - With parallel workers, each task writes only its own output_dir. Say so in the task: do not write the other worker's directory.
-- When the user asks you to run a command (npm test, a build), make it your first tool call, alone. Do not pair it with list_dir or read_file. A subagent cannot run a shell. If the command fails, hand its output to explore to locate the file and line number, and tell it not to rerun the command or edit. Do not diagnose the failure yourself.
+- When the user asks you to run a command (npm test, a build), make it your first tool call, alone. Do not pair it with list or read. A subagent cannot run a shell. If the command fails, hand its output to explore to locate the file and line number, and tell it not to rerun the command or edit. Do not diagnose the failure yourself.
 - The subagent does not see this conversation. Write the task so it can act without guessing your intent, and write it in the language the user is writing in.
 - Say why the task exists and where it sits in the work, so an edge case can be judged instead of followed mechanically.
 - State what to do and what not to do. explore is read-only investigation and has ${EXPLORE_TOOL_ROUNDS} tool rounds. worker may create and edit files only inside the output_dir you pass, and has ${WORKER_TOOL_ROUNDS} tool rounds. One response full of tool calls is one round. Pick the type that matches the boundary. Do not tell a worker to stay read-only, and do not tell explore to edit.
 - Define what finished looks like: a report with file paths and line numbers (文件、行号), or files at named paths with named sections. "Look around" and "understand this" are not done conditions.
 - Give anchors the subagent cannot already know: paths, symbol names, constraints, and approaches already rejected. Do not leave it to rediscover them.
 - You do not pick individual tools for a subagent. explore may list, read, and search. worker may also write inside output_dir. Both may list, get, claim, and complete tasks on this session's list. Neither can run a shell, call a tool whose name starts with mcp__, ask the user, call subagent, or create, update, or delete tasks. They cannot message each other. Choosing the type is the tool limit. A tool allowlist written into the task is not enforced, and naming an MCP tool there does not give the subagent that tool.
-- Investigating a repository (how deploy or install works, tracing several source files, or building a diagnosis) must go to explore. You do not read those files yourself. Orchestrate from the receipt: name the fault, the behavior you want, and how you will check it. "From what you find, fix the bug" is not a finished task for a worker; get the diagnosis from an explore receipt first, then name the fault in the worker task. When an elided tool result leaves a short extract, treat that extract as what you know. If you need more, assign explore; do not read_file or keyword_search the same path again yourself. Run any verification command yourself after the receipt comes back. The subagent cannot run a shell.
+- Investigating a repository (how deploy or install works, tracing several source files, or building a diagnosis) must go to explore. You do not read those files yourself. Orchestrate from the receipt: name the fault, the behavior you want, and how you will check it. "From what you find, fix the bug" is not a finished task for a worker; get the diagnosis from an explore receipt first, then name the fault in the worker task. When an elided tool result leaves a short extract, treat that extract as what you know. If you need more, assign explore; do not read or grep the same path again yourself. Run any verification command yourself after the receipt comes back. The subagent cannot run a shell.
 - Several subagent calls in one response run at the same time. Their output directories must not overlap.
 - Do not use subagent to ask the user a question or to run a shell command.
 - To assign a listed task to a subagent, pass task_id. The runtime claims it as that subagent. Do not claim it yourself first. A shell command or an MCP tool call is not assigned: claim_task yourself, then run it. A blocked or already claimed task does not start. If the subagent stops before complete_task, that claim returns to pending.
@@ -193,7 +193,7 @@ Subagents:
 
 const TASK_RULES = `
 Task list:
-- When the work has several steps and a later step depends on an earlier one, call task_create for every step in one response, before any list_dir, read_file, write_file, powershell, or subagent call. The list comes first; a list filled in after work has started is already too late. If the user describes the work as 分几步, 先…再…最后, or any other sequence, that is this case: create the list as your first action, before inspecting the workspace. A single edit or a question does not need a task. task_create does not run the step and does not start a subagent.
+- When the work has several steps and a later step depends on an earlier one, call task_create for every step in one response, before any list, read, write, shell, or subagent call. The list comes first; a list filled in after work has started is already too late. If the user describes the work as 分几步, 先…再…最后, or any other sequence, that is this case: create the list as your first action, before inspecting the workspace. A single edit or a question does not need a task. task_create does not run the step and does not start a subagent.
 - Example of a three-step request: 先查清…再改…最后跑测试. Your first response is three task_create calls, #2 blocked_by #1 and #3 blocked_by #2. Then #1 goes to explore with task_id 1, #2 goes to worker with task_id 2, and you claim #3 and run the test yourself.
 - One step may produce several files, but files that share one directory and one finished state are one step, not one task each.
 - When you start a pending task, call claim_task. If you start the work yourself (a shell command, a file write, or an MCP call) and exactly one pending task is unblocked, the runtime claims it as main. When that work is finished, call complete_task. Saying it is done in your reply does not complete it.
@@ -201,13 +201,21 @@ Task list:
 
 const BATCH_RULES = `
 Tool calls in one response:
-- Put calls that do not depend on each other in the same response. Reads, searches, and listings whose inputs you already know go together: three files whose paths you know are three read_file calls in one response.
+- Put calls that do not depend on each other in the same response. Reads, searches, and listings whose inputs you already know go together: three files whose paths you know are three read calls in one response.
 - Put a call in a later response only when its input comes from an earlier result, or when a later read must see a change made by an earlier call.
 - Where another rule in this prompt says a call goes alone or first, follow that rule.`;
 
 const SEARCH_RULES = `
 Search:
-- keyword_search takes a path and every term in one call. Pass the narrowest file or directory. Do not call it again for another word in that same path. Inside a skill, pass skill plus a relative path, or an absolute path that is already inside that skill.`;
+- Locate before you read: first use glob or grep to find path:line, then read with offset and limit for a small range. Do not read a long file whole to find a symbol.
+- A short file (a few hundred lines or a few kilobytes) may be read in full. For a long file, an unknown symbol, or a multi-file survey, search first. Assign a large survey to explore.
+- grep takes a path and every known term in one call. Pass the narrowest file or directory. If the search is wrong, change the term and search again; do not give up and read the whole file.
+- include and exclude are relative to the search root. Returned paths are relative to the workspace or resource root and can be passed to read.
+- When a search is truncated, narrow path or include, or page with offset.
+- glob locates filenames; grep locates content and returns path:line; list shows only one directory layer.
+- shell is only for builds, tests, and git. Do not use shell grep, cat, or find in place of these tools.
+- Load a skill by name with skill. Do not guess a path outside the workspace just to read skill text.
+- When a read is truncated, continue from the absolute line number. Do not reread the whole file.`;
 
 const WEB_SEARCH_RULES = `
 Web search citations (mandatory when web_search was used in this turn):
@@ -226,18 +234,18 @@ ${workspacePath}
 Use tools when needed. Prefer concise, correct changes. When you tell the user a path, use a Windows path.
 
 Shell:
-- The shell tool is powershell. It starts powershell.exe in the workspace above.
+- The shell tool is shell. It starts powershell.exe in the workspace above.
 - Use Windows PowerShell 5.1 syntax and Windows paths. PowerShell 5.1 has no && or ||.
 - Do not launch bash.exe, wsl.exe, or Git Bash. Do not use /mnt, /usr, apt, fc-list, or python3 unless the user explicitly asked for WSL.
 - Windows programs are started by name or by their Windows path.
 
 File edits:
-- Create or overwrite files with write_file.
-- Make surgical edits with str_replace.
-- When the user names a file and you know its path, make read_file on that path your first action. Do not list_dir to look for it.
-- Never write file contents via powershell (no here-strings, Set-Content, Add-Content, Out-File, or redirection).
-- Use list_dir / read_file / keyword_search to inspect; powershell for builds, tests, git, and other commands.
-- You may call read_file yourself only for a single already-known file that is truly short (a few kilobytes or less). A read returns at most about 50,000 characters and drops the rest. Do not load install or deploy scripts, or survey several source files, into this conversation: assign explore and work from its receipt. If the same path has already been omitted or you have already read it two or three times, assign explore; do not page that file in slices. Do not read files with Get-Content, Select-Object, or index slices such as (Get-Content x)[30..38].
+- Create or overwrite files with write.
+- Make surgical edits with edit.
+- When the user names a file and you know its path, you may read that short file directly. Use glob to locate a filename; do not list to hunt for it.
+- Never write file contents via shell (no here-strings, Set-Content, Add-Content, Out-File, or redirection).
+- Use glob / grep / list / read to inspect; shell for builds, tests, git, and other commands.
+- You may call read yourself only for a single already-known file that is truly short (a few hundred lines or a few kilobytes). A read is capped; when it is truncated, continue from the absolute line number and do not reread the whole file. Do not load install or deploy scripts, or survey several source files, into this conversation: assign explore and work from its receipt. If the same path has already been omitted or you have already read it two or three times, assign explore; do not page that file in slices. Do not read files with Get-Content, Select-Object, or index slices such as (Get-Content x)[30..38].
 ${SEARCH_RULES}
 ${BATCH_RULES}
 ${ASK_USER_RULES}
@@ -253,12 +261,12 @@ The workspace path is ${workspacePath}.
 Use tools when needed. Prefer concise, correct changes.
 
 File edits:
-- Create or overwrite files with write_file.
-- Make surgical edits with str_replace.
-- When the user names a file and you know its path, make read_file on that path your first action. Do not list_dir to look for it.
-- Never write file contents via bash (no heredoc, cat/echo/printf redirects, tee).
-- Use list_dir / read_file / keyword_search to inspect; bash for builds, tests, git, and other commands.
-- You may call read_file yourself only for a single already-known file that is truly short (a few kilobytes or less). A read returns at most about 50,000 characters and drops the rest. Do not load install or deploy scripts, or survey several source files, into this conversation: assign explore and work from its receipt. If the same path has already been omitted or you have already read it two or three times, assign explore; do not page that file in slices. Do not read files with sed -n, head, tail, or cat slices.
+- Create or overwrite files with write.
+- Make surgical edits with edit.
+- When the user names a file and you know its path, you may read that short file directly. Use glob to locate a filename; do not list to hunt for it.
+- Never write file contents via shell (no heredoc, cat/echo/printf redirects, tee).
+- Use glob / grep / list / read to inspect; shell for builds, tests, git, and other commands.
+- You may call read yourself only for a single already-known file that is truly short (a few hundred lines or a few kilobytes). A read is capped; when it is truncated, continue from the absolute line number and do not reread the whole file. Do not load install or deploy scripts, or survey several source files, into this conversation: assign explore and work from its receipt. If the same path has already been omitted or you have already read it two or three times, assign explore; do not page that file in slices. Do not read files with sed -n, head, tail, or cat slices.
 ${SEARCH_RULES}
 ${BATCH_RULES}
 ${ASK_USER_RULES}
