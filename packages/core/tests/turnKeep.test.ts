@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { assembleContext, currentTurnKeepIds } from "../src/context/assemble.js";
+import { assembleContext, currentTurnKeepIds, elideStaleToolResults } from "../src/context/assemble.js";
 import type { LlmChatRequest } from "../src/provider/types.js";
 import type { Message, ToolCall } from "../src/types.js";
 
@@ -35,6 +35,13 @@ function toolContents(req: { messages: LlmChatRequest["messages"] }): string[] {
   return req.messages.filter((m) => m.role === "tool").map((m) => String(m.content));
 }
 
+function elidedToolContents(history: Message[], current: Message, keepTokens: number): string[] {
+  const prepared = [...history, current];
+  return elideStaleToolResults(prepared, currentTurnKeepIds(prepared, keepTokens))
+    .filter((message) => message.role === "tool")
+    .map((message) => message.content);
+}
+
 describe("current-turn tool results", () => {
   it("re-reading a file no longer loses the first read in the same turn", () => {
     // The loop from a real session: read A, read B, then the request that used to drop A.
@@ -65,8 +72,7 @@ describe("current-turn tool results", () => {
       assistant("a1", "t1", [now]),
     ];
     const current = result("r1", "t1", now, "short");
-    const out = assembleContext({ systemPrompt: "S", history, currentUser: current, budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 } });
-    const contents = toolContents(out);
+    const contents = elidedToolContents(history, current, 50_000);
     expect(contents).not.toContain(big);
     expect(contents.join("\n")).toContain("此前 read 的结果已省略（old.ts，3000 字）");
     expect(contents.join("\n")).toContain("派 explore");
@@ -85,13 +91,7 @@ describe("current-turn tool results", () => {
     ];
     const current = result("r2", "t1", second, "s".repeat(3000));
     // The keep budget fits the newer result (754 tokens) but not the older one on top (1508).
-    const out = assembleContext({
-      systemPrompt: "S",
-      history,
-      currentUser: current,
-      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 1_250 },
-    });
-    const contents = toolContents(out);
+    const contents = elidedToolContents(history, current, 1_250);
     expect(contents.join("\n")).toContain("此前 read 的结果已省略（first.ts，3000 字）");
     expect(contents.join("\n")).not.toContain("需要时再读");
     expect(contents).toContain("s".repeat(3000));

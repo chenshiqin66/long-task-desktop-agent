@@ -74,6 +74,11 @@ function reportDropped(messages: Message[], retention?: RetentionSink): void {
   }
 }
 
+/**
+ * Deterministic history trim used as a lifecycle fallback.
+ * assembleContext no longer calls this; prepareContext does when a summary
+ * cannot get the request under the compact trigger.
+ */
 export function compressMessages(
   messages: Message[],
   opts: {

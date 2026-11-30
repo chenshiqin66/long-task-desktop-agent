@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { assembleContext } from "../src/context/assemble.js";
+import { assembleContext, currentTurnKeepIds, elideStaleToolResults } from "../src/context/assemble.js";
+import { SUMMARY_MARKER } from "../src/context/summaryInjection.js";
 import type { Message, ToolCall } from "../src/types.js";
 
 describe("assembleContext", () => {
@@ -272,9 +273,8 @@ describe("assembleContext", () => {
 
   it("stubs a large read from an earlier user turn", () => {
     const body = "Q".repeat(600);
-    const assembled = assembleContext({
-      systemPrompt: "sys",
-      history: [
+    const viewed = elided(
+      [
         userMessage("u0", "t0", "earlier"),
         assistantCall("a", "t0", "call_read", "grep", { path: "src", queries: ["budget"] }),
         toolMessage({
@@ -285,10 +285,9 @@ describe("assembleContext", () => {
           arguments: { path: "src", queries: ["budget"] },
         }),
       ],
-      currentUser: userMessage("u1", "t1", "continue"),
-      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
-    });
-    const stubbedSearch = assembled.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "";
+      userMessage("u1", "t1", "continue"),
+    );
+    const stubbedSearch = viewed.find((m) => m.tool_call_id === "call_read")?.content ?? "";
     expect(stubbedSearch).toContain("此前 grep 的结果已省略（src，600 字）");
     expect(stubbedSearch).toContain("查询：budget");
     expect(stubbedSearch).toContain("派 explore");
@@ -355,9 +354,8 @@ describe("assembleContext", () => {
 
   it("stubs shell, web search, and MCP results without inviting a rerun for old output", () => {
     const body = "O".repeat(900);
-    const assembled = assembleContext({
-      systemPrompt: "sys",
-      history: [
+    const viewed = elided(
+      [
         userMessage("u", "t0", "inspect"),
         assistantCalls("a", "t0", [
           ["call_sh", "shell", { command: "Get-ChildItem" }],
@@ -386,21 +384,20 @@ describe("assembleContext", () => {
           arguments: { q: "budget" },
         }),
       ],
-      currentUser: userMessage("u2", "t1", "next"),
-      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
-    });
-    const sh = assembled.messages.find((m) => m.tool_call_id === "call_sh")?.content ?? "";
+      userMessage("u2", "t1", "next"),
+    );
+    const sh = viewed.find((m) => m.tool_call_id === "call_sh")?.content ?? "";
     expect(sh).toContain("此前 shell 的结果已省略（Get-ChildItem，900 字）");
     expect(sh).toContain("不要为了看旧输出而重跑");
     expect(sh).toContain("命令：Get-ChildItem");
     expect(sh).not.toContain("需要时再读");
     expect(sh.length).toBeLessThanOrEqual(600);
-    const web = assembled.messages.find((m) => m.tool_call_id === "call_web")?.content ?? "";
+    const web = viewed.find((m) => m.tool_call_id === "call_web")?.content ?? "";
     expect(web).toContain("此前 web_search 的结果已省略（context budget，900 字）");
     expect(web).toContain("查询：context budget");
     expect(web).not.toContain("需要时再搜索");
     expect(web.length).toBeLessThanOrEqual(600);
-    const mcp = assembled.messages.find((m) => m.tool_call_id === "call_mcp")?.content ?? "";
+    const mcp = viewed.find((m) => m.tool_call_id === "call_mcp")?.content ?? "";
     expect(mcp).toContain("此前 mcp__notes__search 的结果已省略（900 字）");
     expect(mcp).not.toContain("需要时再调用");
     expect(mcp.length).toBeLessThanOrEqual(600);
@@ -408,9 +405,8 @@ describe("assembleContext", () => {
 
   it("says a stubbed read was overwritten when a later write to that path succeeded", () => {
     const body = "F".repeat(700);
-    const assembled = assembleContext({
-      systemPrompt: "sys",
-      history: [
+    const viewed = elided(
+      [
         userMessage("u", "t", "edit"),
         assistantCall("a1", "t", "call_read", "read", { path: "note.html" }),
         toolMessage({
@@ -430,10 +426,9 @@ describe("assembleContext", () => {
           is_error: false,
         }),
       ],
-      currentUser: userMessage("u2", "t2", "go on"),
-      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
-    });
-    const overwritten = assembled.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "";
+      userMessage("u2", "t2", "go on"),
+    );
+    const overwritten = viewed.find((m) => m.tool_call_id === "call_read")?.content ?? "";
     expect(overwritten).toContain("此前 read 的结果已省略（note.html，700 字）");
     expect(overwritten).toContain("该路径之后被改过");
     expect(overwritten).toContain("派 explore");
@@ -511,17 +506,15 @@ describe("assembleContext", () => {
       content: body,
       arguments: { path: "docker/install.sh" },
     });
-    const assembled = assembleContext({
-      systemPrompt: "sys",
-      history: [
+    const viewed = elided(
+      [
         userMessage("u0", "t0", "earlier"),
         assistantCall("a", "t0", "call_read", "read", { path: "docker/install.sh" }),
         original,
       ],
-      currentUser: userMessage("u1", "t1", "continue"),
-      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
-    });
-    const stub = assembled.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "";
+      userMessage("u1", "t1", "continue"),
+    );
+    const stub = viewed.find((m) => m.tool_call_id === "call_read")?.content ?? "";
     expect(stub).toContain("此前 read 的结果已省略（docker/install.sh，");
     expect(stub).toContain("派 explore 去读，不要自己分段重读");
     expect(stub).toContain("# Install");
@@ -550,13 +543,8 @@ describe("assembleContext", () => {
       originals.push(tool);
       history.push(tool);
     }
-    const assembled = assembleContext({
-      systemPrompt: "sys",
-      history,
-      currentUser: userMessage("u1", "t1", "next"),
-      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
-    });
-    const stubs = assembled.messages.filter((m) => m.role === "tool" && String(m.content).includes("的结果已省略"));
+    const viewed = elided(history, userMessage("u1", "t1", "next"));
+    const stubs = viewed.filter((m) => m.role === "tool" && String(m.content).includes("的结果已省略"));
     expect(stubs).toHaveLength(80);
     for (const stub of stubs) {
       const content = String(stub.content);
@@ -587,7 +575,7 @@ describe("assembleContext", () => {
     expect(out.sourceIndices).toEqual([-1, 0, 1, -1, 2]);
   });
 
-  it("drops old history when the resolved history budget is small", () => {
+  it("keeps history intact even when the resolved history budget is small", () => {
     const prose = "P".repeat(2000);
     const assembled = assembleContext({
       systemPrompt: "sys",
@@ -615,10 +603,42 @@ describe("assembleContext", () => {
       },
       budget: { historyTokenLimit: 100, toolResultKeepTokens: 50 },
     });
-    expect(assembled.messages.some((m) => m.content === "ok")).toBe(false);
+    expect(assembled.messages.some((m) => m.content === "ok")).toBe(true);
     expect(assembled.messages.some((m) => m.content === prose)).toBe(true);
   });
+
+  it("不自行压缩历史，摘要消息原样保留", () => {
+    const history = [user("u1", "t1"), summaryMessage("S")];
+    const out = assembleContext({
+      systemPrompt: "s",
+      history,
+      currentUser: user("u2", "t2"),
+      // historyTokenLimit is tight so the current assembler would drop the summary.
+      budget: { historyTokenLimit: 10, toolResultKeepTokens: 0 },
+    });
+    expect(out.messages.some((m) => String(m.content).includes(SUMMARY_MARKER))).toBe(true);
+  });
 });
+
+function user(id: string, turn: string, content = "go"): Message {
+  return userMessage(id, turn, content);
+}
+
+function elided(history: Message[], currentUser: Message, keepTokens = 50_000): Message[] {
+  const prepared = [...history, currentUser];
+  return elideStaleToolResults(prepared, currentTurnKeepIds(prepared, keepTokens));
+}
+
+function summaryMessage(text: string): Message {
+  return {
+    id: "sum1",
+    session_id: "s",
+    turn_id: "summary_1",
+    role: "user",
+    content: `${SUMMARY_MARKER}\n${text}`,
+    created_at: "2026-11-17T00:00:00.000Z",
+  };
+}
 
 function userMessage(id: string, turn: string, content: string): Message {
   return {

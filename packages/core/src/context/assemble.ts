@@ -6,7 +6,6 @@ import {
   type SkillBodyAttachment,
   type SkillCatalogEntry,
 } from "../skills/prompt.js";
-import { compressMessages } from "./compress.js";
 import { messageTokenCost } from "./tokenBudget.js";
 import { buildOmittedResult } from "./elideSummary.js";
 import {
@@ -23,10 +22,14 @@ import { newId, nowIso } from "../ids.js";
 /** Arguments longer than this are replaced on the outbound copy after a successful write. */
 const TOOL_ARG_OMIT_THRESHOLD = 500;
 
-/** Token limits the runtime resolved before assembly. */
+/**
+ * Token limits the runtime may still pass in. Assembly no longer compresses
+ * history or stubs stale tool results; prepareContext owns that work.
+ * `historyTokenLimit` is ignored and kept so existing callers typecheck.
+ */
 export interface AssembleTokenBudget {
-  historyTokenLimit: number;
   toolResultKeepTokens: number;
+  historyTokenLimit?: number;
 }
 
 export type { ReadTarget } from "./readTarget.js";
@@ -126,18 +129,10 @@ export function assembleContext(
 ): AssembledContext {
   const systemContent = buildSystemContent(opts);
   // Outbound copy only. Disk jsonl stays complete.
+  // History is already compacted by prepareContext; do not elide or drop it here.
   const prepared = elidePriorReadSkills(elideStaleFailedWrites(elideSettledWrites([...opts.history, opts.currentUser])));
-  const keepCalls = currentTurnKeepIds(prepared, opts.budget.toolResultKeepTokens);
-  const viewed = elideStaleToolResults(prepared, keepCalls, opts.retention);
-  const history = viewed.slice(0, -1);
-  const currentUser = viewed[viewed.length - 1]!;
-  const compressed = compressMessages(history, {
-    tokenLimit: opts.budget.historyTokenLimit,
-    protectIds: protectIdsForCalls(viewed, keepCalls),
-    retention: opts.retention,
-  });
   // Repair after joining: orphans may sit at end of history with currentUser after them.
-  const repaired = repairToolCallPairs([...compressed, currentUser], (info: MissingToolResult) => ({
+  const repaired = repairToolCallPairs(prepared, (info: MissingToolResult) => ({
     id: newId("msg"),
     session_id: info.session_id,
     turn_id: info.turn_id,
@@ -304,16 +299,6 @@ export function currentTurnKeepIds(messages: Message[], keepTokens: number): Set
     used += messageTokenCost(message);
     if (used > keepTokens) break;
     ids.add(message.tool_call_id);
-  }
-  return ids;
-}
-
-function protectIdsForCalls(messages: Message[], callIds: ReadonlySet<string>): Set<string> {
-  const ids = new Set<string>();
-  if (callIds.size === 0) return ids;
-  for (const message of messages) {
-    if (message.role === "assistant" && message.tool_calls?.some((call) => callIds.has(call.id))) ids.add(message.id);
-    if (message.role === "tool" && message.tool_call_id && callIds.has(message.tool_call_id)) ids.add(message.id);
   }
   return ids;
 }
