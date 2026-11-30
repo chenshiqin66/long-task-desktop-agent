@@ -133,9 +133,10 @@ flowchart LR
 
 - 预估 token（历史 + 当前用户 + 固定部分）不超过 70%：不压缩。
 - 超过 70%、仍不超过 90%：microcompact，把未保护的旧工具结果换成 cleared 存根。清理 `read` 结果时把台账标成 `summarized`（整读拒绝，区间读允许）。
+- 超过 85%：本轮发出一次 `context_warning`（`code: context_high`），界面 toast，不写入对话。
 - 超过 90%：按 turn 边界切开；能压到约 30% 就注入确定性 digest，否则用当前模型做 9 段摘要。失败、空、超长，或最短摘要也进不了 30% 时，回退 digest 或确定性删除。摘要失败不阻塞主请求。
-- 同一轮成功摘要 2 次后若仍超过 90%，不再自动摘要，改为确定性裁剪，并写 `compact_thrash` trace。
-- 磁盘上的 `messages.jsonl` 仍只追加。摘要写在 `.agent/sessions/<sessionId>/summaries/`，只注入发出去的副本；摘要是背景，不是新的用户指令。
+- 同一轮成功摘要 2 次后若仍超过 90%，不再自动摘要，改为确定性裁剪，写 `compact_thrash` trace，并再发一次 `context_warning`（`code: compact_thrash`）。两种警告各至多一次，85% 警告不会吞掉抖动警告。
+- 磁盘上的 `messages.jsonl` 仍只追加。摘要写在 `.agent/sessions/<sessionId>/summaries/`，只注入发出去的副本；摘要是背景，不是新的用户指令。长任务 fixture 与评测跑法见 [上下文生命周期评测](context-eval.md)。
 
 **组装（`assembleContext`）是纯组装：** 不再自行 microcompact，也不再按 `historyTokenLimit` 丢弃历史。仍会在副本上省略已落盘的写入、已经看过的失败写入、早先读过的技能，并给没有结果的工具调用补一条合成失败。
 
@@ -168,6 +169,7 @@ runtime 把 `RuntimeEvent` 交给主进程。不少事件本身不带 `session_i
 | `error` | 出错说明 |
 | `session_title` | 自动标题 |
 | `inbox_wake`、`task_notification`、`held_user` | 完成通知开出续跑轮、写入回执、续跑期间暂存的用户消息 |
+| `context_warning` | 上下文超过 85%（`context_high`）或同一轮摘要抖动（`compact_thrash`）。本轮每种各至多一次，界面 toast，不写入对话 |
 
 后台提取写入记忆后发 `memory_saved`。它走 `agent:memory-event`，不进上面这张表，也不经过这个事件门。
 

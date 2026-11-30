@@ -33,8 +33,8 @@
   - 线索：[架构与运行机制](architecture.md)「一轮提问怎么走」第 5 步；`packages/core/src/tools/policy.ts`。
 
 - [ ] **7. 一次请求的上下文是怎么装出来的？超预算时先丢什么、保什么？**
-  - 覆盖点：组装前的 70/85/90/30 生命周期（microcompact、digest/摘要、回退、`compact_thrash`）；`assembleContext` 是纯组装；system → 指令与记忆 → 技能目录 → 本轮技能正文 → 任务/批量提醒 → 历史 → 最后一条 → 补齐 → 媒体 → `tools` 的十段顺序；`inputTokenLimit` 才是发送前硬上限；四层降级（外置 / 摘要存根 / 最小请求 / 无工具）；`turnTokenLimit` 的 75% 提醒与停止；读取护栏的台账状态、`read_thrash` 和压缩后的 `summarized`；图片/视频「只有最后一条用户消息 inline」。摘要失败不阻塞主请求。
-  - 线索：[架构与运行机制](architecture.md)「上下文怎么装」；`packages/core/src/context/lifecycle.ts`、`assemble.ts`、`compress.ts`、`repairToolCalls.ts`。
+  - 覆盖点：组装前的 70/85/90/30 生命周期（microcompact、digest/摘要、回退、`compact_thrash`）；超过 85% 发 `context_warning`（`context_high`），抖动时再发可见的 `compact_thrash` 警告；`assembleContext` 是纯组装；system → 指令与记忆 → 技能目录 → 本轮技能正文 → 任务/批量提醒 → 历史 → 最后一条 → 补齐 → 媒体 → `tools` 的十段顺序；`inputTokenLimit` 才是发送前硬上限；四层降级（外置 / 摘要存根 / 最小请求 / 无工具）；`turnTokenLimit` 的 75% 提醒与停止；读取护栏的台账状态、`read_thrash` 和压缩后的 `summarized`；图片/视频「只有最后一条用户消息 inline」。摘要失败不阻塞主请求。
+  - 线索：[架构与运行机制](architecture.md)「上下文怎么装」、[上下文生命周期评测](context-eval.md)；`packages/core/src/context/lifecycle.ts`、`assemble.ts`、`compress.ts`、`repairToolCalls.ts`。
 
 - [ ] **8. 停止、出错、重启：三条失败路径各自做什么？**
   - 覆盖点：停止时挂起权限按拒绝、`taskkill /T /F`、合成结果收口、只影响本条会话；`llm_error` 不自动重试；工具错误变成 `is_error` 结果继续；重启后哪些状态还在、`deferred` 子代理怎么处理。

@@ -12,11 +12,11 @@
 
 | 旧文件 | 本文件吸收的内容 |
 | --- | --- |
-| `2026-11-30-token-context-engine-design.md` | token 估算、校准、`max_tokens`、usage、硬闸门、轮上限、外置、trace |
-| `2026-11-30-search-first-precision-reading-design.md` | `keyword_search`、`find_files`、`read_file` token 上限、读取护栏、提示词 |
-| `2026-11-30-context-lifecycle-v2-design.md` | 生命周期阈值、microcompact、digest、LLM 摘要、摘要注入、rehydration、分期 |
+| `archive/2026-11-30-token-context-engine-design.md` | token 估算、校准、`max_tokens`、usage、硬闸门、轮上限、外置、trace |
+| `archive/2026-11-30-search-first-precision-reading-design.md` | `keyword_search`、`find_files`、`read_file` token 上限、读取护栏、提示词 |
+| `archive/2026-11-30-context-lifecycle-v2-design.md` | 生命周期阈值、microcompact、digest、LLM 摘要、摘要注入、rehydration、分期 |
 
-- 旧文件保留原文，移动到 `docs/superpowers/specs/archive/` 或加 `superseded` 横幅；`docs/architecture.md`、`README.md`、`docs/tools-and-permissions.md` 逐步改为链接本文件。
+- 旧文件已移动到 `docs/superpowers/specs/archive/`，并加归档横幅；产品文档以现行实现和本文件为准，见 `docs/architecture.md`、`README.md`、`docs/tools-and-permissions.md`。
 - 本文件是唯一规范；旧文件只在追溯设计历史时阅读。
 - 外部背景仍参考 `docs/architecture.md`、`docs/data-model.md`、`docs/tools-and-permissions.md`，但它们描述现状，不定义本设计的目标行为。
 
