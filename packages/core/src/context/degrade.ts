@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { Message } from "../types.js";
+import { isSummaryContent } from "./summaryInjection.js";
 import type { StoredModel } from "../config/types.js";
 import type { ToolDefinition } from "../tools/types.js";
 import type { AssembledMessage, RetentionSink } from "./assemble.js";
@@ -350,7 +351,7 @@ function detailOf(name: string, args: Record<string, unknown>): string {
 
 function minimalUserContentFor(input: DegradeInput, manifestPath: string): string {
   const users = input.rawMessages.filter(
-    (message) => message.role === "user" && !message.content.startsWith("[summary"),
+    (message) => message.role === "user" && !isSummaryContent(message.content),
   );
   const firstUser = users[0];
   const lastAssistant = [...input.rawMessages]
