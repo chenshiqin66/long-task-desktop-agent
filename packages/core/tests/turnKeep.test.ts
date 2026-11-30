@@ -48,7 +48,7 @@ describe("current-turn tool results", () => {
       assistant("a2", "t1", [b]),
     ];
     const current = result("r2", "t1", b, "small");
-    const out = assembleContext({ systemPrompt: "S", history, currentUser: current, contextCharLimit: 100_000 });
+    const out = assembleContext({ systemPrompt: "S", history, currentUser: current, budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 } });
     expect(toolContents(out)).toContain(big);
     expect(toolContents(out).join("\n")).not.toContain("此前 read_file 的结果已省略");
   });
@@ -65,7 +65,7 @@ describe("current-turn tool results", () => {
       assistant("a1", "t1", [now]),
     ];
     const current = result("r1", "t1", now, "short");
-    const out = assembleContext({ systemPrompt: "S", history, currentUser: current, contextCharLimit: 100_000 });
+    const out = assembleContext({ systemPrompt: "S", history, currentUser: current, budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 } });
     const contents = toolContents(out);
     expect(contents).not.toContain(big);
     expect(contents.join("\n")).toContain("此前 read_file 的结果已省略（old.ts，3000 字）");
@@ -74,7 +74,7 @@ describe("current-turn tool results", () => {
     expect(contents.every((c) => c.length <= 600 || c === "short")).toBe(true);
   });
 
-  it("the current turn's results are capped at half of contextCharLimit; the oldest go first", () => {
+  it("the current turn's results are capped by the tool-result keep budget; the oldest go first", () => {
     const first = call("c1", "read_file", { path: "first.ts" });
     const second = call("c2", "read_file", { path: "second.ts" });
     const history: Message[] = [
@@ -84,8 +84,13 @@ describe("current-turn tool results", () => {
       assistant("a2", "t1", [second]),
     ];
     const current = result("r2", "t1", second, "s".repeat(3000));
-    // Half of 10_000 is 5_000: the newer 3_000 fits, adding the older one would pass it.
-    const out = assembleContext({ systemPrompt: "S", history, currentUser: current, contextCharLimit: 10_000 });
+    // The keep budget fits the newer result (754 tokens) but not the older one on top (1508).
+    const out = assembleContext({
+      systemPrompt: "S",
+      history,
+      currentUser: current,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 1_250 },
+    });
     const contents = toolContents(out);
     expect(contents.join("\n")).toContain("此前 read_file 的结果已省略（first.ts，3000 字）");
     expect(contents.join("\n")).not.toContain("需要时再读");
@@ -101,8 +106,13 @@ describe("current-turn tool results", () => {
       result("r1", "t1", left, "L".repeat(4000)),
     ];
     const current = result("r2", "t1", right, "R".repeat(4000));
-    // Budget is 0.5 * 2_000 = 1_000 chars, far below one result. The model still needs both.
-    const out = assembleContext({ systemPrompt: "S", history, currentUser: current, contextCharLimit: 2_000 });
+    // The keep budget is far below one result. The model still needs both.
+    const out = assembleContext({
+      systemPrompt: "S",
+      history,
+      currentUser: current,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 100 },
+    });
     expect(toolContents(out)).toContain("L".repeat(4000));
     expect(toolContents(out)).toContain("R".repeat(4000));
   });

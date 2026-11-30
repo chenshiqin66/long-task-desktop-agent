@@ -10,7 +10,7 @@ import type { VideoCreateMode, VideoRatio, VideoResolution } from "./videoGenera
 import type { SpeechFormat } from "./volcSpeech.js";
 
 export interface LlmStreamChunk {
-  type: "text" | "tool_call_delta" | "usage" | "error";
+  type: "text" | "tool_call_delta" | "usage" | "warning" | "error";
   text?: string;
   tool_call?: ToolCall;
   usage?: {
@@ -18,6 +18,8 @@ export interface LlmStreamChunk {
     completion_tokens?: number;
     total_tokens?: number;
   };
+  /** A request-shape fallback the provider had to make. The runtime records it as a warning. */
+  warning?: string;
   error?: string;
 }
 
@@ -25,6 +27,8 @@ export interface LlmChatRequest {
   messages: AssembledMessage[];
   tools: ToolDefinition[];
   model: string;
+  /** Text requests send this as max_tokens. Absent for media paths. */
+  maxTokens?: number;
   signal?: AbortSignal;
 }
 

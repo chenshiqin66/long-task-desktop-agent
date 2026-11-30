@@ -297,7 +297,7 @@ describe("read_skill tool and assemble", () => {
       systemPrompt: "sys",
       history: [...history, currentTool],
       currentUser: current,
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
       installedSkills: [{ name: "demo", description: "Make slides." }],
       skillBodies: [{ name: "demo", directory: "C:\\skills\\demo", body: "Do the thing." }],
     });

@@ -100,23 +100,34 @@ flowchart LR
 
 ## 上下文怎么装
 
-`assembleContext`（`packages/core/src/context/assemble.ts`）组出这一次请求。主会话、子代理、解释侧栏三套循环共用它。请求体是 `messages` 加上并列的 `tools`。没有按用户轮次把旧对话收成一条摘要。
+`assembleContext`（`packages/core/src/context/assemble.ts`）组出这一次请求。主会话、子代理、解释侧栏三套循环共用它。请求体是 `messages` 加上并列的 `tools`。预算只按 token 估算；字符只用于工具载荷和少量内容整形阈值。没有按用户轮次把旧对话收成一条摘要。
+
+**预算解析**（`context/tokenBudget.ts`）：
+
+- `contextWindowTokens` 是生文模型的必填窗口；缺失或小于 4096 时解析失败，不发请求。
+- `maxOutputTokens` 缺省取窗口的 5%，夹在 256 和 32000 之间；最小恢复模式降到 4000。
+- `inputTokenLimit = 窗口 − activeOutputTokens − max(2000, 窗口 × 5%)`，是发送前的硬上限。
+- `contextTargetTokens = min(窗口 × 25%, 250000, inputTokenLimit)`，是软目标，不追求塞满窗口。
+- `historyTokenLimit` 从软目标里扣掉 system、tools schema、媒体估算、当前消息和 100 token 余量；`toolResultKeepTokens` 是它的一半。
+- `turnTokenLimit` 缺省为目标 × 4，控制一轮累计的 prompt + completion。
+
+**估算**：ASCII 按 4 字/token，CJK 按 1 字/token，其它非 ASCII 按 2 字/token，JSON 按 3 字/token；每条消息固定 4 token；图片 2000，视频 50000。估算乘 `calibrationFactor`（按 `baseUrl|model` 从 `usage.prompt_tokens` 学习，钳在 1.0–3.0）和 1.1 安全系数；校准只允许调大。组装前先算固定部分，发出前再对 `prepareOutbound` 的结果做第二遍估算；超过 `inputTokenLimit` 不发送。
 
 **一次请求里的顺序：**
 
 | 顺序 | 部分 | 处理 |
 | --- | --- | --- |
 | 1 | 系统提示 | 原样，放在 `system` 最前 |
-| 2 | 指令文件和记忆 | 每轮开始读一次，这一轮的每次请求用同一份。两份 `AGENTS.md` 各最多 8000 字；`# Memory` 最多 6000 字，`user` 和 `feedback` 带正文，`project` 和 `reference` 只带一行。算进 system 的长度，从历史预算里扣掉。没有这些、并且自动记忆开着时，这一段不出现。见 [记忆](memory.md) |
+| 2 | 指令文件和记忆 | 每轮开始读一次，这一轮的每次请求用同一份。两份 `AGENTS.md` 各最多 8000 字；`# Memory` 最多 6000 字，`user` 和 `feedback` 带正文，`project` 和 `reference` 只带一行。算进 system 的 token，从 `historyTokenLimit` 里扣掉。没有这些、并且自动记忆开着时，这一段不出现。见 [记忆](memory.md) |
 | 3 | 已安装技能目录和使用规则 | 每步扫描已启用技能。一个都没装则不出现 |
 | 4 | 这一轮附上的技能正文 | 用户消息里的 `/技能名` 在本轮开始读入。超过 8000 字只留前 8000 字，并写明后面还有多少字。没有 `/技能名` 则不出现 |
 | 5 | 任务提醒 | 有未完成任务，且隔了 10 次没有使用任务工具的助手回复，才附在 `system` 末尾 |
 | 5b | 批量提醒 | 连续 4 次只带一个工具调用的助手回复之后，附一句「可以放在同一次回复里」的提醒，接在任务提醒后面。只在本轮内计数，一次带两个及以上调用的回复会清零；不写入会话记录。见 `context/batchReminder.ts` |
-| 6 | 最后一条之前的历史 | 按下表在副本上处理 |
+| 6 | 最后一条之前的历史 | 按下表的 token 规则在副本上处理 |
 | 7 | 最后一条消息 | 不参与丢弃。用户刚发的消息，或刚返回的工具结果 |
-| 8 | 补齐的工具结果 | 有调用没有结果时补一条合成失败。不计入预算 |
+| 8 | 补齐的工具结果 | 有调用没有结果时补一条合成失败。补齐后的消息计入发送前估算 |
 | 9 | 图片、视频和音频 | 记录里只存相对路径。Chat 出站时：只有最后一条带图/视的用户消息可 inline；更早的图/视/音与助手媒体换成带路径的说明；音频永不 inline。生图/生视频/TTS 只发本轮。只有媒体、没有文字时，用「请看图片。」「请看视频。」「请看音频附件。」或「请看附件。」作为正文 |
-| 10 | `tools` 数组 | 本轮开始时拍快照，和 `messages` 并列，不写入 `system`，也不从历史预算里扣。内置工具原样。MCP 说明截到 800 字，参数 Schema 不截断。子代理和解释侧栏的表里没有 `mcp__` 和 `memory_read` |
+| 10 | `tools` 数组 | 本轮开始时拍快照，和 `messages` 并列，不写入 `system`。工具 schema 计入 token 估算，并从 `historyTokenLimit` 里扣掉。内置工具原样。MCP 说明截到 800 字，参数 Schema 不截断。子代理和解释侧栏的表里没有 `mcp__` 和 `memory_read` |
 
 **历史的处理，全部只在发出去的副本上做，按这个顺序：**
 
@@ -125,11 +136,22 @@ flowchart LR
 | 省略已落盘的写入 | 成功的 `write_file` / `str_replace` 参数超过 500 字时，只留路径和字数 |
 | 省略已经看过的失败写入 | 失败的 `write_file` / `str_replace` 参数超过 500 字时，下一次请求仍带全文，方便重试。模型已经回复过之后，再往后的请求只留路径、字数，并带 `succeeded: false` |
 | 省略早先读过的技能 | 之前用户轮次里 `read_skill` 的结果换成「此前读过技能 X 的正文。需要时再调用 read_skill。」同一用户轮次里，超出当前轮结果预算的 `read_skill` 全文也换成这一句 |
-| 省略已经用过的工具结果 | 当前用户轮里的工具结果保持原文，但总字数有上限：最新一批的结果无条件保留，其余从新到旧累加，超过 `contextCharLimit` 的一半（`TURN_RESULT_SHARE`）就停，更旧的按下面的规则省略。之前用户轮的 `read_file`、`memory_read`、`list_dir`、`keyword_search`、`web_search`、`powershell` / `bash`、`mcp__*` 正文超过 500 字的，换成一段不超过 600 字的摘要存根：工具名、路径或命令、原文字数，再加上从原文抽出的要点（标题或签名、命令结尾、搜索命中路径等）。提示改为若还需要更多细节就派 explore，不要自己分段重读；命令类仍写明不要为了看旧输出而重跑。`ask_user`、`task_*`、`subagent` 的结果不缩短 |
-| 字数上限 | 预算 = `contextCharLimit` − system 长度 − 最后一条消息的正文和工具参数 − 100，至少 1000。历史里同样把 `tool_calls` 的参数算进去。先整对丢掉最旧的工具往返（助手消息和对应的 tool 消息一起走），再整条丢掉更旧的消息。最早的一条真实用户消息，以及受保护的工具结果（最新一批、当前轮预算内的结果），超预算也保持原文。不从正文中间切开。最后一条消息不参与这一步 |
+| 省略已经用过的工具结果 | 最新一批的结果无条件保留。当前轮其余结果从新到旧累加 `messageTokenCost`，超过 `toolResultKeepTokens` 就停，更旧的按下面的规则省略。之前用户轮的 `read_file`、`memory_read`、`list_dir`、`keyword_search`、`web_search`、`powershell` / `bash`、`mcp__*` 正文超过 500 字的，换成一段不超过 600 字的摘要存根：工具名、路径或命令、原文字数，再加上从原文抽出的要点（标题或签名、命令结尾、搜索命中路径等）。提示改为若还需要更多细节就派 explore，不要自己分段重读；命令类仍写明不要为了看旧输出而重跑。`ask_user`、`task_*`、`subagent` 的结果不缩短 |
+| token 上限 | 历史按 `historyTokenLimit` 丢弃：先整对丢掉最旧的工具往返（助手消息和对应的 tool 消息一起走），再整条丢掉更旧的消息。`tool_calls` 的参数也计入。最早的一条真实用户消息，以及受保护的消息（最新一批、当前轮预算内的结果），超预算也保持原文。不从正文中间切开。最后一条消息不参与这一步 |
 | 补齐 | 没有结果的工具调用补一条合成的 tool 消息，避免请求因调用和结果不成对而失败。补出来的消息不计入预算 |
 
-所以 `contextCharLimit` 是第 6 段历史的预算，不是整个请求的硬上限：`system`、最后一条消息、`tools` 数组和补齐出来的消息都可能让实际请求超过它。`llm_request` 的 `approx_chars` 把消息正文、工具参数和 `tools` 数组的字符数加在一起。
+`historyTokenLimit` 只是第 6 段历史的预算，不是整个请求的硬上限。`system`、`tools`、媒体和当前消息都可能让实际请求超过它，所以发送前以第二遍估算 + `inputTokenLimit` 为准。超过时按四层降级：
+
+1. 主动外置到 `.agent/sessions/<sessionId>/overflow/<turnId>/<requestId>/`，写 `manifest.md`、`transcript.txt`、大结果原文和当前消息；出站副本不再逐条发送，`system` 末尾加清单说明。
+2. 内容降级：最新一批之前的结果先换摘要，再把最新一批从大到小换摘要，最后换一行存根。
+3. 最小请求：历史全部外置，只保留 `read_file`、`keyword_search`、`list_dir`、`write_file`、`str_replace`，`activeOutputTokens` 降到 4000。
+4. 无工具请求：去掉工具 schema，只发最小 system、任务摘录和清单。
+
+仍放不下就停止，`done.reason = "context_limit_exceeded"`，并指出最大的固定部分。`llm_request` 记录 `approx_tokens`、`raw_request_tokens`、`calibration_factor`、`input_token_limit`、`context_target_tokens`、`degrade_level` 和估算分解。
+
+收到 `usage` 后累计本轮 token；达到 `turnTokenLimit` 的 75% 提醒一次，达到上限且响应里还有工具调用时不执行这批调用，`done.reason = "turn_token_limit"`。端点不返回 usage 时用估算值。发送前按 `本轮已用 + 本次估算 + activeOutputTokens` 预留，避免已经超过上限还继续发送。
+
+父会话另有读取护栏：本轮台账记录 `read_file` 每个路径是全文、区间、摘要、外置、已改写或没读过。已摘要或已外置的路径再整文件读取会被拒绝，指向 explore 或小区间；区间读取另有次数和字符上限；同一路径第 3 次尝试提醒，第 5 次以 `done.reason = "read_thrash"` 停止本轮。子代理、解释侧栏、`keyword_search`、`list_dir` 和 `read_skill` 不接护栏。
 
 工具结果在执行时已经截过一次：`read_file` 和 `read_skill` 最多 `maxReadChars`（默认 5 万字），命令、搜索、列目录、网页搜索、MCP 和技能脚本最多 `maxToolOutputChars`（默认 2 万字）。子代理回给父会话的回执最多 6000 字。这些上限发生在写入会话之前，不是上表的丢弃。
 
@@ -143,7 +165,7 @@ runtime 把 `RuntimeEvent` 交给主进程。不少事件本身不带 `session_i
 | `tool_call`、`tool_result` | 工具条的开始和结果；子代理的事件带 `parent_tool_call_id` 和 `session_id` |
 | `permission_request`、`ask_user` | 等人；带 `request_id`，界面回答时原样带回。这是等人的配对号，和 trace 里指回前一事件的 `request_id` 不是一回事 |
 | `status` | 当前阶段：`assembling`、`llm`、`tool`、`awaiting_permission`、`awaiting_user` |
-| `done` | 一轮结束：`completed`、`max_steps`、`cancelled`、`error` |
+| `done` | 一轮结束：`completed`、`max_steps`、`cancelled`、`error`、`turn_token_limit`、`context_limit_exceeded`、`read_thrash` |
 | `error` | 出错说明 |
 | `session_title` | 自动标题 |
 | `inbox_wake`、`task_notification`、`held_user` | 完成通知开出续跑轮、写入回执、续跑期间暂存的用户消息 |

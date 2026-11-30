@@ -71,6 +71,8 @@ function rangeRead(raw: string, start: number, limit: number | null, max: number
   return { content: `${out.join("\n")}\n${footer}`, is_error: false };
 }
 
+export const READ_FILE_TOOL_NAME = "read_file";
+
 export const readFileTool: Tool = {
   definition: {
     name: "read_file",

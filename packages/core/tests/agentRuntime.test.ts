@@ -17,7 +17,7 @@ function config(over: Partial<AgentConfig> = {}): AgentConfig {
     baseUrl: "http://localhost",
     model: "test",
     apiKey: "sk-test",
-    ...DEFAULT_AGENT_CONFIG,
+    ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000,
     ...over,
   };
 }
@@ -308,7 +308,9 @@ describe("AgentRuntime", () => {
     expect(req0.detail).toMatchObject({
       model: "test",
       message_count: expect.any(Number),
-      approx_chars: expect.any(Number),
+      approx_tokens: expect.any(Number),
+      input_token_limit: expect.any(Number),
+      degrade_level: "normal",
     });
     expect(req0.detail).not.toHaveProperty("messages");
     expect(req0.detail).not.toHaveProperty("payload");

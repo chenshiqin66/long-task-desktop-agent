@@ -90,7 +90,11 @@ export async function saveStoredConfig(
   } catch (err) {
     if (errorCode(err) !== "ENOENT") throw err;
   }
-  await replaceFile(path, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  // Never write the retired character budget back, even from a stale in-memory object.
+  const { contextCharLimit: _legacy, ...cleaned } = cfg as StoredConfig & {
+    contextCharLimit?: unknown;
+  };
+  await replaceFile(path, JSON.stringify(cleaned, null, 2), { mode: 0o600 });
   await chmod(path, 0o600).catch(() => undefined);
 }
 
@@ -106,6 +110,32 @@ function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+function tokenFieldsOf(
+  entry: unknown,
+): Pick<
+  StoredModel,
+  "contextWindowTokens" | "maxOutputTokens" | "contextTargetTokens" | "turnTokenLimit"
+> {
+  const row = (entry ?? {}) as Record<string, unknown>;
+  const out: Pick<
+    StoredModel,
+    "contextWindowTokens" | "maxOutputTokens" | "contextTargetTokens" | "turnTokenLimit"
+  > = {};
+  if (typeof row.contextWindowTokens === "number" && Number.isFinite(row.contextWindowTokens)) {
+    out.contextWindowTokens = row.contextWindowTokens;
+  }
+  if (typeof row.maxOutputTokens === "number" && Number.isFinite(row.maxOutputTokens)) {
+    out.maxOutputTokens = row.maxOutputTokens;
+  }
+  if (typeof row.contextTargetTokens === "number" && Number.isFinite(row.contextTargetTokens)) {
+    out.contextTargetTokens = row.contextTargetTokens;
+  }
+  if (typeof row.turnTokenLimit === "number" && Number.isFinite(row.turnTokenLimit)) {
+    out.turnTokenLimit = row.turnTokenLimit;
+  }
+  return out;
+}
+
 function cleanModel(entry: StoredModel): StoredModel {
   const kind = modelKindOf(entry);
   const model = entry.model.trim();
@@ -116,6 +146,7 @@ function cleanModel(entry: StoredModel): StoredModel {
     model,
     apiKey: entry.apiKey.trim(),
     kind,
+    ...tokenFieldsOf(entry),
   };
   if (kind === "video") {
     const packed = normalizeVideoByModel(model || "MiniMax-H3-Lite", entry.videoByModel, entry.video);
@@ -157,6 +188,7 @@ function readModelEntry(raw: unknown): StoredModel | null {
     model: modelName,
     apiKey: asString(row.apiKey),
     kind,
+    ...tokenFieldsOf(row),
     ...(kind === "video"
       ? {
           video: readVideoModelOptions(modelName, row.video),
@@ -336,6 +368,10 @@ function withAsrModelId(next: StoredConfig, asrId: string | undefined): StoredCo
  * The list always keeps its search models, even when there is no chat model.
  */
 export function normalizeStoredConfig(stored: StoredConfig): StoredConfig {
+  // The character budget is gone. Drop the key on read so a later save cannot keep it alive.
+  const cleaned = { ...stored } as StoredConfig & { contextCharLimit?: unknown };
+  delete cleaned.contextCharLimit;
+  stored = cleaned;
   const models = modelsOf(stored);
   const kind = composerKindOf(stored);
   const byKind: CurrentModelByKind = { ...readCurrentModelByKind(stored.currentModelByKind) };
@@ -495,11 +531,11 @@ export function toAgentConfig(stored: StoredConfig): AgentConfig {
     kind,
     bashTimeoutMs: stored.bashTimeoutMs ?? DEFAULT_AGENT_CONFIG.bashTimeoutMs,
     maxSteps: stored.maxSteps ?? DEFAULT_AGENT_CONFIG.maxSteps,
-    contextCharLimit: stored.contextCharLimit ?? DEFAULT_AGENT_CONFIG.contextCharLimit,
     maxToolOutputChars:
       stored.maxToolOutputChars ?? DEFAULT_AGENT_CONFIG.maxToolOutputChars,
     maxReadChars: stored.maxReadChars ?? DEFAULT_AGENT_CONFIG.maxReadChars,
     maxSearchResults: stored.maxSearchResults ?? DEFAULT_AGENT_CONFIG.maxSearchResults,
+    ...tokenFieldsOf(current ?? {}),
     ...(kind === "video"
       ? { video: current?.video ?? defaultVideoModelOptions(model || "MiniMax-H3-Lite") }
       : {}),

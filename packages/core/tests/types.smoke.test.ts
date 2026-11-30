@@ -39,7 +39,7 @@ describe("types compile shape", () => {
       baseUrl: "https://api.example.com/v1",
       model: "gpt-test",
       apiKey: "sk-test",
-      ...DEFAULT_AGENT_CONFIG,
+      ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000,
     };
     expect(msg.role).toBe("user");
     expect(ev.type).toBe("done");

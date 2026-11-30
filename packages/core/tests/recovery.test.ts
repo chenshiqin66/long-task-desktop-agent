@@ -22,7 +22,7 @@ describe("recovery", () => {
 
   it("new runtime instance reloads messages and traces by turn_id", async () => {
     const provider: LlmProvider = { chatStream: () => textOnly("pong") };
-    const cfg = { baseUrl: "x", model: "m", apiKey: "k", ...DEFAULT_AGENT_CONFIG };
+    const cfg = { baseUrl: "x", model: "m", apiKey: "k", ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000 };
     const rt1 = new AgentRuntime({ workspacePath: workspace, config: cfg, provider });
     const meta = await rt1.createSession("recover");
     await rt1.submit(meta.session_id, "ping");

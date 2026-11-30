@@ -538,3 +538,72 @@ describe("loadConfig", () => {
     expect(copied?.image).toEqual(image);
   });
 });
+
+describe("token config migration", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "agent-cfg-token-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("does not write the retired character budget back", async () => {
+    const path = join(dir, "config.json");
+    await saveStoredConfig(
+      {
+        baseUrl: "",
+        model: "",
+        apiKey: "",
+        models: [],
+        contextCharLimit: 100_000,
+      } as unknown as Parameters<typeof saveStoredConfig>[0],
+      path,
+    );
+    expect(await readFile(path, "utf8")).not.toContain("contextCharLimit");
+  });
+
+  it("drops the retired character budget on read", () => {
+    const legacy = {
+      baseUrl: "",
+      model: "",
+      apiKey: "",
+      models: [],
+      contextCharLimit: 100_000,
+    } as unknown as Parameters<typeof normalizeStoredConfig>[0];
+    const cleaned = normalizeStoredConfig(legacy) as unknown as Record<string, unknown>;
+    expect(cleaned).not.toHaveProperty("contextCharLimit");
+  });
+
+  it("keeps the four token fields through load and toAgentConfig", async () => {
+    const path = join(dir, "config.json");
+    await writeFile(
+      path,
+      JSON.stringify({
+        models: [
+          {
+            id: "m1",
+            name: "Text",
+            baseUrl: "https://example.com/v1",
+            model: "m",
+            apiKey: "sk",
+            kind: "text",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 8_000,
+            contextTargetTokens: 32_000,
+            turnTokenLimit: 128_000,
+          },
+        ],
+        currentModelId: "m1",
+      }),
+      "utf8",
+    );
+    const stored = await loadStoredConfig(path);
+    expect(stored).not.toBeNull();
+    const agent = toAgentConfig(stored!);
+    expect(agent.contextWindowTokens).toBe(128_000);
+    expect(agent.maxOutputTokens).toBe(8_000);
+    expect(agent.contextTargetTokens).toBe(32_000);
+    expect(agent.turnTokenLimit).toBe(128_000);
+  });
+});

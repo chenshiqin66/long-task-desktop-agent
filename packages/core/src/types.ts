@@ -123,7 +123,14 @@ export type RuntimeEvent =
   | {
       type: "done";
       turn_id: string;
-      reason: "completed" | "max_steps" | "cancelled" | "error";
+      reason:
+        | "completed"
+        | "max_steps"
+        | "cancelled"
+        | "error"
+        | "turn_token_limit"
+        | "context_limit_exceeded"
+        | "read_thrash";
     }
   | {
       type: "status";
@@ -181,10 +188,17 @@ export interface AgentConfig {
   kind: ModelKind;
   bashTimeoutMs: number;
   maxSteps: number;
-  contextCharLimit: number;
   maxToolOutputChars: number;
   maxReadChars: number;
   maxSearchResults: number;
+  /** Text context window. Missing means the model cannot send until configured. */
+  contextWindowTokens?: number;
+  /** Optional output cap; derived when missing. */
+  maxOutputTokens?: number;
+  /** Optional soft target; derived when missing. */
+  contextTargetTokens?: number;
+  /** Optional per-turn cap; derived when missing. */
+  turnTokenLimit?: number;
   /** web_search target. Comes from the current search model, never from the chat model. Set only when non-empty. */
   searchBaseUrl?: string;
   searchApiKey?: string;
@@ -208,7 +222,6 @@ export const DEFAULT_AGENT_CONFIG: Omit<AgentConfig, "baseUrl" | "model" | "apiK
   kind: "text",
   bashTimeoutMs: 60_000,
   maxSteps: 50,
-  contextCharLimit: 100_000,
   maxToolOutputChars: 20_000,
   maxReadChars: 50_000,
   maxSearchResults: 50,

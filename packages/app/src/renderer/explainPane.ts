@@ -614,6 +614,7 @@ export function mountExplainPane(): ExplainPane {
   function statusFor(reason: string): string {
     if (reason === "cancelled") return "已停止";
     if (reason === "max_steps") return "已达到工具步数上限";
+    if (reason === "turn_token_limit") return "已停止（轮 token 上限）";
     if (reason === "error") return "解释失败";
     return "";
   }

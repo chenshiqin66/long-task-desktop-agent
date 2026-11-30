@@ -168,8 +168,3 @@ export function countOutboundImages(messages: AssembledMessage[]): number {
   }
   return n;
 }
-
-export function outboundTextChars(content: OutboundContent): number {
-  if (typeof content === "string") return content.length;
-  return content.reduce((n, part) => n + (part.type === "text" ? part.text.length : 0), 0);
-}

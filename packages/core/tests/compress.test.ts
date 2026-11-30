@@ -31,7 +31,7 @@ describe("compressMessages", () => {
     expect(compressMessages(makeTurns(10))).toHaveLength(20);
   });
 
-  it("keeps every user turn when no character limit is set", () => {
+  it("keeps every user turn when no token limit is set", () => {
     const out = compressMessages(makeTurns(15));
     expect(out).toHaveLength(30);
     expect(out.some((m) => m.content.startsWith("[summary"))).toBe(false);
@@ -39,9 +39,9 @@ describe("compressMessages", () => {
     expect(out.map((m) => m.content)).toContain("u15");
   });
 
-  it("drops whole messages instead of slicing them when over the character limit", () => {
+  it("drops whole messages instead of slicing them when over the token limit", () => {
     const input = makeTurns(15).map((m) => ({ ...m, content: m.content + "x".repeat(200) }));
-    const out = compressMessages(input, { contextCharLimit: 2500 });
+    const out = compressMessages(input, { tokenLimit: 625 });
     const total = out.reduce((n, m) => n + m.content.length, 0);
     expect(total).toBeLessThanOrEqual(2500);
     const firstUser = out.find((m) => m.role === "user" && !m.content.startsWith("[summary"));
@@ -54,7 +54,7 @@ describe("compressMessages", () => {
     const user = msg("t", "user", "u", "user");
     const tool = msg("t", "tool", "R".repeat(2000), "tool");
     const out = compressMessages([user, tool], {
-      contextCharLimit: 100,
+      tokenLimit: 100,
       protectIds: new Set(["tool"]),
     });
     expect(out.find((m) => m.id === "tool")?.content).toHaveLength(2000);
@@ -77,7 +77,7 @@ describe("compressMessages", () => {
       ],
     };
     const out = compressMessages([user, oldAssistant, oldTool, keep], {
-      contextCharLimit: "u".length + "keep".length + 500,
+      tokenLimit: 180,
       protectIds: new Set(["keep_a"]),
     });
     expect(out.map((m) => m.id)).toEqual(["user", "keep_a"]);
@@ -86,7 +86,7 @@ describe("compressMessages", () => {
 
   it("does not slice the only user message when it exceeds the limit", () => {
     const user = msg("t", "user", "u".repeat(500), "user");
-    const out = compressMessages([user], { contextCharLimit: 50 });
+    const out = compressMessages([user], { tokenLimit: 50 });
     expect(out).toHaveLength(1);
     expect(out[0]?.content).toHaveLength(500);
   });

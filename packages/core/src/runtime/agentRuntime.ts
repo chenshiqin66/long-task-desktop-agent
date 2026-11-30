@@ -76,9 +76,45 @@ import {
 } from "../tools/agentTool.js";
 import { outputDirsOverlap } from "../tools/writeScope.js";
 import type { ToolContext, ToolResult } from "../tools/types.js";
-import { assembleContext } from "../context/assemble.js";
-import { projectAuditMessages, requestApproxChars, toolsFingerprint } from "../context/auditContext.js";
-import { countOutboundImages, prepareOutbound } from "../context/images.js";
+import {
+  assembleContext,
+  buildSystemContent,
+  type SystemContentInput,
+} from "../context/assemble.js";
+import { projectAuditMessages, toolsFingerprint } from "../context/auditContext.js";
+import { prepareOutbound } from "../context/images.js";
+import {
+  TURN_WARN_RATIO,
+  estimateJsonTokens,
+  estimateRequestTokens,
+  estimateTextTokens,
+  mediaTokenEstimateOfMessage,
+  messageTokenCost,
+  outboundMediaCounts,
+  resolveTokenLimits,
+  type TokenBreakdown,
+  type TokenFixedParts,
+  type TokenLimits,
+  type TokenResolutionCode,
+} from "../context/tokenBudget.js";
+import {
+  createCalibrationStore,
+  type CalibrationStore,
+} from "../context/tokenCalibration.js";
+import { runFourLayerDegradation } from "../context/degrade.js";
+import type { RetentionSink } from "../context/assemble.js";
+import {
+  readTargetFromArguments,
+  readTargetKey,
+  type ReadTarget,
+} from "../context/readTarget.js";
+import { createReadGuard, type ReadGuard, type ReadGuardDecision } from "./readGuard.js";
+import {
+  createReadThrashDetector,
+  type ReadThrashDetector,
+  type ThrashStop,
+} from "./readThrash.js";
+import { READ_FILE_TOOL_NAME } from "../tools/readFile.js";
 import {
   SYNTHETIC_INTERRUPTED_TOOL,
   canAppendToolRepair,
@@ -254,6 +290,28 @@ function renameLegacySubagentCall(call: ToolCall): ToolCall {
   return { ...call, function: { ...call.function, name: AGENT_TOOL_NAME } };
 }
 
+interface ReadPreflight {
+  allow: boolean;
+  key?: string;
+  target?: ReadTarget;
+  fullRead?: boolean;
+  warn?: string;
+  warnReads?: number;
+  warnFirstReadStep?: number | null;
+  stop?: ThrashStop;
+  refusal?: ReadGuardDecision;
+}
+
+function largestFixedPart(fixed: TokenFixedParts): { label: string; tokens: number } {
+  const rows: Array<{ label: string; tokens: number }> = [
+    { label: "system", tokens: fixed.systemTokens },
+    { label: "工具 schema", tokens: fixed.toolSchemaTokens },
+    { label: "媒体", tokens: fixed.mediaTokenEstimate },
+    { label: "当前消息", tokens: fixed.currentMessageTokens },
+  ];
+  return rows.reduce((a, b) => (b.tokens > a.tokens ? b : a));
+}
+
 export class AgentRuntime {
   private readonly store: SessionStore;
   private readonly traces: TraceStore;
@@ -267,6 +325,17 @@ export class AgentRuntime {
   private readonly workspacePath: string;
   private readonly permissions: PermissionGate;
   private readonly asks: AskGate;
+  private readonly calibration: CalibrationStore;
+  private readonly readGuard: ReadGuard;
+  private readonly readThrash: ReadThrashDetector;
+  private readonly retention: RetentionSink;
+  /** Turn whose assembly/compression events may update the retention ledger. */
+  private currentReadTurnId: string | null = null;
+  /** The limits of the most recent request; the read guard needs toolResultKeepTokens. */
+  private turnLimits: TokenLimits | null = null;
+  /** Prompt + completion tokens charged to the current runModelLoop turn. */
+  private turnTokensUsed = 0;
+  private turnLimitWarned = false;
   private listeners = new Set<EventListener>();
   /** Assistant replies already stored when this session was last shown its open tasks. */
   private taskReminderAssistants = new Map<string, number>();
@@ -338,6 +407,8 @@ export class AgentRuntime {
     mcp?: McpToolSource;
     /** Memory store and switch for this workspace. Absent in tests that do not use memory. */
     memory?: RuntimeMemory;
+    /** Calibration store. Tests pass a temporary file; production uses agent home. */
+    calibration?: CalibrationStore;
   }) {
     this.workspacePath = opts.workspacePath;
     this.config = opts.config;
@@ -354,6 +425,28 @@ export class AgentRuntime {
     this.permissions = opts.permissions ?? new AutoAllowGate();
     this.asks = opts.asks ?? new ClosedAskGate();
     this.skillsRoot = opts.skillsRoot ?? defaultSkillsRoot();
+    this.calibration = opts.calibration ?? createCalibrationStore();
+    this.readGuard = createReadGuard();
+    this.readThrash = createReadThrashDetector();
+    this.retention = {
+      onElided: (toolName, target, _callId, turnId, reason) => {
+        if (toolName !== READ_FILE_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
+        if (reason !== "stale") return;
+        this.readGuard.ledger.onElided(readTargetKey(target));
+      },
+      onDropped: (toolName, target, _callId, turnId) => {
+        if (toolName !== READ_FILE_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
+        this.readGuard.ledger.onDropped(readTargetKey(target));
+      },
+      onForcedSummary: (toolName, target, _callId, turnId) => {
+        if (toolName !== READ_FILE_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
+        this.readGuard.ledger.onElided(readTargetKey(target));
+      },
+      onOffloaded: (toolName, target, turnId) => {
+        if (toolName !== READ_FILE_TOOL_NAME || !target || turnId !== this.currentReadTurnId) return;
+        this.readGuard.ledger.onOffloaded(readTargetKey(target));
+      },
+    };
   }
 
   onEvent(listener: EventListener): () => void {
@@ -495,10 +588,149 @@ export class AgentRuntime {
   private async emitDoneAndMaybeTitle(
     sessionId: string,
     turn_id: string,
-    reason: "completed" | "max_steps",
+    reason: "completed" | "max_steps" | "turn_token_limit" | "context_limit_exceeded" | "read_thrash",
   ): Promise<void> {
     this.emit({ type: "done", turn_id, reason });
     await this.maybeAutoTitle(sessionId);
+  }
+
+  /** The model has no usable window: stop before assembly would produce an unsendable request. */
+  private async stopForConfigProblem(
+    sessionId: string,
+    turn_id: string,
+    code: TokenResolutionCode,
+    message: string,
+  ): Promise<void> {
+    const notice = `${message}。本轮没有发送请求。`;
+    this.emit({ type: "text", turn_id, delta: notice });
+    const msgId = newId("msg");
+    const traceId = newId("trace");
+    if (
+      !(await this.persistMessage(turn_id, {
+        id: msgId,
+        session_id: sessionId,
+        turn_id,
+        role: "assistant",
+        content: notice,
+        trace_id: traceId,
+        created_at: nowIso(),
+      }))
+    ) {
+      return;
+    }
+    await this.persistTrace(turn_id, {
+      id: traceId,
+      session_id: sessionId,
+      turn_id,
+      type: "context_limit_exceeded",
+      message_id: msgId,
+      detail: { code, message: notice },
+    });
+    this.emit({ type: "error", turn_id, message: notice, code });
+    this.emit({ type: "done", turn_id, reason: "error" });
+  }
+
+  /** The assembled request is over the hard input limit and no degradation ran. */
+  private async stopForContextLimit(
+    sessionId: string,
+    turn_id: string,
+    requestId: string,
+    breakdown: TokenBreakdown,
+    limits: TokenLimits,
+    fixed: TokenFixedParts,
+  ): Promise<void> {
+    const largest = largestFixedPart(fixed);
+    const notice = `上下文超出模型可发送的输入上限（估算 ${breakdown.requestTokenEstimate} / ${limits.inputTokenLimit}，最大固定部分是${largest.label}）。没有发送请求。可以调大上下文窗口、去掉附件、减少工具，或新建会话。`;
+    this.emit({ type: "text", turn_id, delta: notice });
+    const msgId = newId("msg");
+    const traceId = newId("trace");
+    if (
+      !(await this.persistMessage(turn_id, {
+        id: msgId,
+        session_id: sessionId,
+        turn_id,
+        role: "assistant",
+        content: notice,
+        trace_id: traceId,
+        created_at: nowIso(),
+      }))
+    ) {
+      return;
+    }
+    await this.persistTrace(turn_id, {
+      id: traceId,
+      session_id: sessionId,
+      turn_id,
+      type: "context_limit_exceeded",
+      message_id: msgId,
+      detail: {
+        request_id: requestId,
+        approx_tokens: breakdown.requestTokenEstimate,
+        raw_request_tokens: breakdown.rawRequestTokens,
+        calibration_factor: breakdown.calibrationFactor,
+        estimate_safety_factor: breakdown.estimateSafetyFactor,
+        input_token_limit: limits.inputTokenLimit,
+        context_target_tokens: limits.contextTargetTokens,
+        degrade_level: "blocked",
+        breakdown: {
+          system_tokens: breakdown.systemTokens,
+          tool_schema_tokens: breakdown.toolSchemaTokens,
+          media_token_estimate: breakdown.mediaTokenEstimate,
+          current_message_tokens: breakdown.currentMessageTokens,
+          history_tokens: breakdown.historyTokens,
+        },
+        largest_fixed: largest.label,
+        largest_fixed_tokens: largest.tokens,
+        content: notice,
+      },
+    });
+    this.emit({ type: "error", turn_id, message: notice, code: "context_limit_exceeded" });
+    await this.emitDoneAndMaybeTitle(sessionId, turn_id, "context_limit_exceeded");
+  }
+
+  /** The next request would push this turn past its token cap. */
+  private async stopForTurnLimit(
+    sessionId: string,
+    turn_id: string,
+    limits: TokenLimits,
+    used: number,
+    breakdown: TokenBreakdown,
+  ): Promise<void> {
+    const projected = used + breakdown.requestTokenEstimate + limits.activeOutputTokens;
+    const notice = `本轮的 token 用量会超过上限（已用 ${used}，下一次预计到 ${projected} / ${limits.turnTokenLimit}）。已停止，没有发送请求。需要继续时请发「继续」。`;
+    this.emit({ type: "text", turn_id, delta: notice });
+    const msgId = newId("msg");
+    const traceId = newId("trace");
+    if (
+      !(await this.persistMessage(turn_id, {
+        id: msgId,
+        session_id: sessionId,
+        turn_id,
+        role: "assistant",
+        content: notice,
+        trace_id: traceId,
+        created_at: nowIso(),
+      }))
+    ) {
+      return;
+    }
+    await this.persistTrace(turn_id, {
+      id: traceId,
+      session_id: sessionId,
+      turn_id,
+      type: "turn_token_limit",
+      message_id: msgId,
+      detail: {
+        action: "stop",
+        turn_tokens_used: used,
+        projected_tokens: projected,
+        turn_token_limit: limits.turnTokenLimit,
+        request_tokens: breakdown.requestTokenEstimate,
+        active_output_tokens: limits.activeOutputTokens,
+        content: notice,
+      },
+    });
+    await this.emitDoneAndMaybeTitle(sessionId, turn_id, "turn_token_limit");
   }
 
   async deleteSession(sessionId: string): Promise<void> {
@@ -1144,6 +1376,8 @@ export class AgentRuntime {
     } finally {
       this.turnWritesAllowed = false;
       this.batchOutputDirs = [];
+      this.currentReadTurnId = null;
+      this.turnLimits = null;
     }
   }
 
@@ -1167,6 +1401,11 @@ export class AgentRuntime {
     if (await this.routeByKind(sessionId, turn_id)) return;
     this.pinTurnTools();
     await this.loadTurnMemory();
+    this.turnTokensUsed = 0;
+    this.turnLimitWarned = false;
+    this.currentReadTurnId = turn_id;
+    this.readGuard.resetTurn();
+    this.readThrash.resetTurn();
     let steps = 0;
     /** Replies in a row, this turn, that each made exactly one tool call. See batchReminder.ts. */
     let singleCallStreak = 0;
@@ -1180,18 +1419,41 @@ export class AgentRuntime {
 
         this.emit({ type: "status", turn_id, phase: "assembling" });
         const loopHistory = await this.store.readMessages(sessionId);
+        const currentUser = loopHistory[loopHistory.length - 1]!;
         const installedSkills = (await listInstalledSkills(this.skillsRoot)).filter((skill) => skill.enabled);
         const taskNote = await this.taskReminder(sessionId, loopHistory);
         const extraSystem = [taskNote, batchReminderText(singleCallStreak)].filter(Boolean).join("\n\n") || undefined;
-        const ctx = assembleContext({
+        const systemInput: SystemContentInput = {
           systemPrompt: this.systemPrompt,
           memory: this.turnMemory.block,
-          history: loopHistory.slice(0, -1),
-          currentUser: loopHistory[loopHistory.length - 1]!,
-          contextCharLimit: this.config.contextCharLimit,
           installedSkills,
           skillBodies: this.skillBodies,
           extraSystem,
+        };
+        const fingerprint = toolsFingerprint(this.tools.listDefinitions());
+        const calibrationFactor = this.calibration.factorFor(this.config.baseUrl, this.config.model);
+        const fixed: TokenFixedParts = {
+          systemTokens: estimateTextTokens(buildSystemContent(systemInput)),
+          toolSchemaTokens: estimateJsonTokens(JSON.stringify(fingerprint.tools)),
+          mediaTokenEstimate: mediaTokenEstimateOfMessage(currentUser),
+          currentMessageTokens: messageTokenCost(currentUser),
+        };
+        const resolution = resolveTokenLimits({ model: this.config, fixed, mode: "normal" });
+        if (!resolution.ok) {
+          await this.stopForConfigProblem(sessionId, turn_id, resolution.code, resolution.message);
+          return;
+        }
+        const limits = resolution.limits;
+        this.turnLimits = limits;
+        const ctx = assembleContext({
+          ...systemInput,
+          history: loopHistory.slice(0, -1),
+          currentUser,
+          budget: {
+            historyTokenLimit: limits.historyTokenLimit,
+            toolResultKeepTokens: limits.toolResultKeepTokens,
+          },
+          retention: this.retention,
         });
 
         this.emit({ type: "status", turn_id, phase: "llm" });
@@ -1215,22 +1477,79 @@ export class AgentRuntime {
           },
         );
         const apiMessages = prepared.messages;
-        const fingerprint = toolsFingerprint(this.tools.listDefinitions());
+        const initialBreakdown = estimateRequestTokens({
+          messages: apiMessages,
+          toolsWire: fingerprint.tools,
+          media: outboundMediaCounts(apiMessages),
+          calibrationFactor,
+        });
+        const degraded = await runFourLayerDegradation({
+          sessionId,
+          turnId: turn_id,
+          requestId,
+          workspacePath: this.workspacePath,
+          rawMessages: loopHistory,
+          sourceIndices: ctx.sourceIndices,
+          prepared: {
+            messages: apiMessages,
+            sentImages: prepared.sentImages,
+            media: outboundMediaCounts(apiMessages),
+          },
+          tools: this.tools.listDefinitions(),
+          toolsWire: fingerprint.tools,
+          model: this.config,
+          limits,
+          calibrationFactor,
+          retention: this.retention,
+        });
+        if (degraded.kind === "blocked") {
+          await this.stopForContextLimit(
+            sessionId,
+            turn_id,
+            requestId,
+            degraded.breakdown,
+            degraded.limits,
+            {
+              systemTokens: degraded.breakdown.systemTokens,
+              toolSchemaTokens: degraded.breakdown.toolSchemaTokens,
+              mediaTokenEstimate: degraded.breakdown.mediaTokenEstimate,
+              currentMessageTokens: degraded.breakdown.currentMessageTokens,
+            },
+          );
+          return;
+        }
+        const sendMessages = degraded.messages;
+        const sendTools = degraded.tools;
+        const sendBreakdown: TokenBreakdown =
+          degraded.level === "normal" ? initialBreakdown : degraded.breakdown;
+        const activeLimits = degraded.level === "normal" ? limits : degraded.limits;
+        this.turnLimits = activeLimits;
+        const sendFingerprint = toolsFingerprint(sendTools);
+        const projected =
+          this.turnTokensUsed + sendBreakdown.requestTokenEstimate + activeLimits.activeOutputTokens;
+        if (projected > activeLimits.turnTokenLimit) {
+          await this.stopForTurnLimit(
+            sessionId,
+            turn_id,
+            activeLimits,
+            this.turnTokensUsed,
+            sendBreakdown,
+          );
+          return;
+        }
         if (
           !(await this.persistContext(turn_id, {
             sessionId,
             id: requestId,
             turnId: turn_id,
             model: this.config.model,
-            toolsSha256: fingerprint.sha256,
-            tools: fingerprint.tools,
-            messages: projectAuditMessages(apiMessages, prepared.sentImages),
+            toolsSha256: sendFingerprint.sha256,
+            tools: sendFingerprint.tools,
+            messages: projectAuditMessages(sendMessages, degraded.sentImages),
           }))
         ) {
           return;
         }
-        const approxChars = requestApproxChars(apiMessages, fingerprint.tools);
-        const imageCount = countOutboundImages(apiMessages);
         if (
           !(await this.persistTrace(turn_id, {
             id: requestId,
@@ -1239,9 +1558,22 @@ export class AgentRuntime {
             type: "llm_request",
             detail: {
               model: this.config.model,
-              message_count: apiMessages.length,
-              approx_chars: approxChars,
-              image_count: imageCount,
+              message_count: sendMessages.length,
+              approx_tokens: sendBreakdown.requestTokenEstimate,
+              raw_request_tokens: sendBreakdown.rawRequestTokens,
+              calibration_factor: sendBreakdown.calibrationFactor,
+              estimate_safety_factor: sendBreakdown.estimateSafetyFactor,
+              input_token_limit: activeLimits.inputTokenLimit,
+              context_target_tokens: activeLimits.contextTargetTokens,
+              degrade_level: degraded.level,
+              breakdown: {
+                system_tokens: sendBreakdown.systemTokens,
+                tool_schema_tokens: sendBreakdown.toolSchemaTokens,
+                media_token_estimate: sendBreakdown.mediaTokenEstimate,
+                current_message_tokens: sendBreakdown.currentMessageTokens,
+                history_tokens: sendBreakdown.historyTokens,
+              },
+              image_count: degraded.sentImages.reduce((n, row) => n + row.length, 0),
               context_id: requestId,
             },
           }))
@@ -1251,6 +1583,7 @@ export class AgentRuntime {
 
         let assistantText = "";
         const toolCalls: ToolCall[] = [];
+        const llmWarnings: string[] = [];
         let usage:
           | { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
           | undefined;
@@ -1258,9 +1591,10 @@ export class AgentRuntime {
 
         try {
           for await (const chunk of this.provider.chatStream({
-            messages: apiMessages,
-            tools: this.tools.listDefinitions(),
+            messages: sendMessages,
+            tools: sendTools,
             model: this.config.model,
+            maxTokens: activeLimits.activeOutputTokens,
             signal: this.abort.signal,
           })) {
             if (this.abort.signal.aborted) break;
@@ -1273,12 +1607,28 @@ export class AgentRuntime {
               this.emit({ type: "tool_call", turn_id, tool_call: call });
             } else if (chunk.type === "usage") {
               usage = chunk.usage;
+            } else if (chunk.type === "warning" && chunk.warning) {
+              llmWarnings.push(chunk.warning);
             } else if (chunk.type === "error") {
               llmError = chunk.error ?? "llm error";
             }
           }
         } catch (err) {
           if (!this.abort.signal.aborted) llmError = String(err);
+        }
+
+        for (const warning of llmWarnings) {
+          if (
+            !(await this.persistTrace(turn_id, {
+              session_id: sessionId,
+              turn_id,
+              type: "llm_warning",
+              request_id: requestId,
+              detail: { message: warning },
+            }))
+          ) {
+            return;
+          }
         }
 
         // Abort during stream: keep partial text, do NOT persist tool_calls or execute them.
@@ -1303,6 +1653,22 @@ export class AgentRuntime {
           this.emit({ type: "error", turn_id, message: llmError, code: "llm_error" });
           this.emit({ type: "done", turn_id, reason: "error" });
           return;
+        }
+
+        if (usage && (usage.prompt_tokens != null || usage.completion_tokens != null)) {
+          if (usage.prompt_tokens != null) {
+            void this.calibration.update(
+              this.config.baseUrl,
+              this.config.model,
+              usage.prompt_tokens,
+              sendBreakdown.rawRequestTokens,
+            );
+          }
+          this.turnTokensUsed += (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0);
+        } else {
+          // No usage from this endpoint: charge the conservative estimate so the turn cap still binds.
+          this.turnTokensUsed +=
+            sendBreakdown.requestTokenEstimate + estimateTextTokens(assistantText);
         }
 
         const assistantMsgId = newId("msg");
@@ -1330,6 +1696,7 @@ export class AgentRuntime {
             detail: {
               content: assistantText,
               tool_calls: toolCalls.length ? toolCalls : undefined,
+              calibrated: usage?.prompt_tokens != null,
             },
           }))
         ) {
@@ -1343,6 +1710,75 @@ export class AgentRuntime {
               SYNTHETIC_INTERRUPTED_TOOL,
             );
           }
+          return;
+        }
+
+        if (
+          !this.turnLimitWarned &&
+          this.turnTokensUsed >= TURN_WARN_RATIO * activeLimits.turnTokenLimit
+        ) {
+          this.turnLimitWarned = true;
+          const warnNotice = `本轮 token 用量已到 ${Math.floor((this.turnTokensUsed / activeLimits.turnTokenLimit) * 100)}%，接近本轮上限（${activeLimits.turnTokenLimit}）。到上限后本轮会停止。`;
+          this.emit({ type: "text", turn_id, delta: warnNotice });
+          if (
+            !(await this.persistTrace(turn_id, {
+              session_id: sessionId,
+              turn_id,
+              type: "turn_token_limit",
+              detail: {
+                action: "warn",
+                turn_tokens_used: this.turnTokensUsed,
+                turn_token_limit: activeLimits.turnTokenLimit,
+              },
+            }))
+          ) {
+            return;
+          }
+        }
+        if (toolCalls.length > 0 && this.turnTokensUsed >= activeLimits.turnTokenLimit) {
+          const closed = await this.closeToolCallsWithPersist(
+            sessionId,
+            turn_id,
+            toolCalls,
+            "Cancelled: turn token limit reached.",
+            { turn_token_limit: true },
+          );
+          if (!closed) return;
+          const notice = `已达到本轮 token 上限（${this.turnTokensUsed} / ${activeLimits.turnTokenLimit}）。已停止，未执行这批工具调用。需要继续时请发「继续」。`;
+          this.emit({ type: "text", turn_id, delta: notice });
+          const noticeMsgId = newId("msg");
+          const noticeTraceId = newId("trace");
+          if (
+            !(await this.persistMessage(turn_id, {
+              id: noticeMsgId,
+              session_id: sessionId,
+              turn_id,
+              role: "assistant",
+              content: notice,
+              trace_id: noticeTraceId,
+              created_at: nowIso(),
+            }))
+          ) {
+            return;
+          }
+          if (
+            !(await this.persistTrace(turn_id, {
+              id: noticeTraceId,
+              session_id: sessionId,
+              turn_id,
+              type: "turn_token_limit",
+              message_id: noticeMsgId,
+              detail: {
+                action: "stop",
+                turn_tokens_used: this.turnTokensUsed,
+                turn_token_limit: activeLimits.turnTokenLimit,
+                content: notice,
+              },
+            }))
+          ) {
+            return;
+          }
+          await this.emitDoneAndMaybeTitle(sessionId, turn_id, "turn_token_limit");
           return;
         }
 
@@ -1409,7 +1845,7 @@ export class AgentRuntime {
 
         steps += 1;
         singleCallStreak = toolCalls.length === 1 ? singleCallStreak + 1 : 0;
-        const stop = await this.runToolBatch(sessionId, turn_id, toolCalls);
+        const stop = await this.runToolBatch(sessionId, turn_id, toolCalls, steps);
         if (stop) return;
         if ((await this.intake(sessionId, turn_id, false)) === "failed") return;
     }
@@ -1465,6 +1901,7 @@ export class AgentRuntime {
     sessionId: string,
     turn_id: string,
     toolCalls: ToolCall[],
+    step: number,
   ): Promise<boolean> {
     const settled = new Set<string>();
     const claimed: string[] = [];
@@ -1505,8 +1942,20 @@ export class AgentRuntime {
             reads.push(next);
           }
           if (reads.length > 1) {
-            const outcome = await this.runReadGroup(sessionId, turn_id, reads);
+            const outcome = await this.runReadGroup(sessionId, turn_id, reads, step);
             for (const call of reads) settled.add(call.id);
+            if (typeof outcome === "object" && "stopped" in outcome) {
+              const closed = await this.closeToolCallsWithPersist(
+                sessionId,
+                turn_id,
+                toolCalls.filter((call) => !settled.has(call.id)),
+                outcome.stopped.note,
+                { read_thrash: true },
+              );
+              if (!closed) return true;
+              await this.emitReadThrashStop(sessionId, turn_id, outcome.stopped);
+              return true;
+            }
             if (outcome === "storage_failed") {
               await this.repairStoredToolCalls(sessionId);
               return true;
@@ -1549,8 +1998,20 @@ export class AgentRuntime {
           continue;
         }
 
-        const result = await this.runAuthorizedTool(sessionId, turn_id, tc);
+        const result = await this.runAuthorizedTool(sessionId, turn_id, tc, step);
         settled.add(tc.id);
+        if (typeof result === "object" && "stopped" in result) {
+          const closed = await this.closeToolCallsWithPersist(
+            sessionId,
+            turn_id,
+            toolCalls.filter((call) => !settled.has(call.id)),
+            result.stopped.note,
+            { read_thrash: true },
+          );
+          if (!closed) return true;
+          await this.emitReadThrashStop(sessionId, turn_id, result.stopped);
+          return true;
+        }
         if (result === "storage_failed") {
           await this.repairStoredToolCalls(sessionId);
           return true;
@@ -1799,6 +2260,11 @@ export class AgentRuntime {
         }
         return "storage_failed";
       }
+      if (!outcome.result.is_error) {
+        // A subagent is a strategy switch: stop counting read attempts for every path.
+        this.readGuard.onProgress();
+        this.readThrash.onProgress();
+      }
     }
     if (this.abort?.signal.aborted) return "stop";
     return "ok";
@@ -1942,17 +2408,37 @@ export class AgentRuntime {
     sessionId: string,
     turn_id: string,
     tc: ToolCall,
-  ): Promise<"ok" | "cancelled" | "storage_failed" | "asked"> {
+    step: number,
+  ): Promise<"ok" | "cancelled" | "storage_failed" | "asked" | { stopped: ThrashStop }> {
     if (tc.function.name === ASK_USER_TOOL_NAME) {
       return this.runAskUser(sessionId, turn_id, tc);
     }
+    const pre = this.readPreflight(tc, step);
+    if (pre.stop) {
+      const stored = await this.persistReadStopResult(sessionId, turn_id, tc, pre);
+      return stored === "storage_failed" ? "storage_failed" : { stopped: pre.stop };
+    }
+    if (pre.warn) {
+      if (!(await this.persistReadThrashWarn(sessionId, turn_id, pre))) return "storage_failed";
+    }
+    if (pre.refusal) {
+      const stored = await this.persistReadGuardRefusal(sessionId, turn_id, tc, pre);
+      return stored === "storage_failed" ? "storage_failed" : "ok";
+    }
     const repeat = this.repeatedRead(tc);
     if (repeat) {
-      return this.persistToolOutcome(sessionId, turn_id, tc, repeat, {
-        tool: tc.function.name,
-        is_error: false,
-        duplicate: true,
-      });
+      const content = pre.warn ? `${repeat.content}\n${pre.warn}` : repeat.content;
+      return this.persistToolOutcome(
+        sessionId,
+        turn_id,
+        tc,
+        { ...repeat, content },
+        {
+          tool: tc.function.name,
+          is_error: repeat.is_error,
+          duplicate: true,
+        },
+      );
     }
     const verdict = classifyToolCall(tc.function.name, tc.function.arguments, {
       mcpAutoAllow: (toolName) => this.mcp?.autoAllows(toolName) ?? false,
@@ -2014,6 +2500,31 @@ export class AgentRuntime {
     if (callTraceId === "storage_failed") return "storage_failed";
     const started = Date.now();
     const result = await this.tools.execute(tc.function.name, tc.function.arguments, this.toolContext(sessionId));
+    if (pre.key && pre.fullRead !== undefined) {
+      const { note } = this.readGuard.afterResult({
+        key: pre.key,
+        callId: tc.id,
+        fullRead: pre.fullRead,
+        estimatedTokens: estimateTextTokens(result.content),
+        keepTokens: this.turnLimits?.toolResultKeepTokens ?? 0,
+        isError: result.is_error,
+        step,
+        chars: result.content.length,
+      });
+      if (note) result.content += `\n${note}`;
+    }
+    if (pre.warn) result.content += `\n${pre.warn}`;
+    if (
+      !result.is_error &&
+      (tc.function.name === "write_file" || tc.function.name === "str_replace")
+    ) {
+      const target = readTargetFromArguments(tc.function.arguments);
+      if (target) {
+        const key = this.readGuard.ledger.key(target);
+        this.readGuard.onProgress(key);
+        this.readThrash.onProgress(key);
+      }
+    }
     return this.persistToolOutcome(
       sessionId,
       turn_id,
@@ -2026,6 +2537,183 @@ export class AgentRuntime {
       },
       callTraceId,
     );
+  }
+
+  private readPreflight(tc: ToolCall, step: number): ReadPreflight {
+    if (tc.function.name !== READ_FILE_TOOL_NAME) return { allow: true };
+    const target = readTargetFromArguments(tc.function.arguments);
+    if (!target) return { allow: true };
+    let args: { offset?: unknown; limit?: unknown };
+    try {
+      args = JSON.parse(tc.function.arguments) as { offset?: unknown; limit?: unknown };
+    } catch {
+      return { allow: true };
+    }
+    const fullRead = args.offset === undefined && args.limit === undefined;
+    const key = this.readGuard.ledger.key(target);
+    const thrash = this.readThrash.beforeRead({ key, path: target.path, step });
+    if (thrash.stop) {
+      return {
+        allow: false,
+        key,
+        target,
+        fullRead,
+        warn: thrash.warn,
+        warnReads: thrash.warnReads,
+        warnFirstReadStep: thrash.warnFirstReadStep,
+        stop: thrash.stop,
+      };
+    }
+    const guard = this.readGuard.beforeRead({ key, fullRead, step });
+    if (!guard.allow) {
+      return {
+        allow: false,
+        key,
+        target,
+        fullRead,
+        warn: thrash.warn,
+        warnReads: thrash.warnReads,
+        warnFirstReadStep: thrash.warnFirstReadStep,
+        refusal: guard,
+      };
+    }
+    return {
+      allow: true,
+      key,
+      target,
+      fullRead,
+      warn: thrash.warn,
+      warnReads: thrash.warnReads,
+      warnFirstReadStep: thrash.warnFirstReadStep,
+    };
+  }
+
+  private async persistReadThrashWarn(
+    sessionId: string,
+    turn_id: string,
+    pre: ReadPreflight,
+  ): Promise<boolean> {
+    if (!pre.warn || !pre.target) return true;
+    return this.persistTrace(turn_id, {
+      session_id: sessionId,
+      turn_id,
+      type: "read_thrash",
+      detail: {
+        action: "warn",
+        path: pre.target.path,
+        ...(pre.target.skill ? { skill: pre.target.skill } : {}),
+        reads: pre.warnReads ?? 0,
+        first_read_step: pre.warnFirstReadStep ?? null,
+        progress: false,
+      },
+    });
+  }
+
+  private async persistReadGuardTrace(
+    sessionId: string,
+    turn_id: string,
+    pre: ReadPreflight,
+    refusal: ReadGuardDecision,
+  ): Promise<boolean> {
+    if (!pre.target) return true;
+    return this.persistTrace(turn_id, {
+      session_id: sessionId,
+      turn_id,
+      type: "read_guard",
+      detail: {
+        path: pre.target.path,
+        ...(pre.target.skill ? { skill: pre.target.skill } : {}),
+        decision: "refuse",
+        reason: refusal.reason,
+        state: refusal.state,
+        full_reads: refusal.stats.fullReads,
+        range_reads: refusal.stats.rangeReads,
+        range_chars: refusal.stats.rangeChars,
+      },
+    });
+  }
+
+  private async persistReadGuardRefusal(
+    sessionId: string,
+    turn_id: string,
+    tc: ToolCall,
+    pre: ReadPreflight,
+  ): Promise<"ok" | "storage_failed"> {
+    const refusal = pre.refusal;
+    if (!refusal || !pre.target) return "ok";
+    if (!(await this.persistReadGuardTrace(sessionId, turn_id, pre, refusal))) {
+      return "storage_failed";
+    }
+    const content = [refusal.note, pre.warn].filter(Boolean).join("\n");
+    return this.persistToolOutcome(
+      sessionId,
+      turn_id,
+      tc,
+      { content, is_error: true },
+      { read_guard: true, reason: refusal.reason },
+    );
+  }
+
+  private async persistReadStopResult(
+    sessionId: string,
+    turn_id: string,
+    tc: ToolCall,
+    pre: ReadPreflight,
+  ): Promise<"ok" | "storage_failed"> {
+    const stop = pre.stop;
+    if (!stop) return "ok";
+    const content = [stop.note, pre.warn].filter(Boolean).join("\n");
+    return this.persistToolOutcome(
+      sessionId,
+      turn_id,
+      tc,
+      { content, is_error: true },
+      { read_thrash: true },
+    );
+  }
+
+  private async emitReadThrashStop(
+    sessionId: string,
+    turn_id: string,
+    stop: ThrashStop,
+  ): Promise<void> {
+    const notice = stop.note;
+    this.emit({ type: "text", turn_id, delta: notice });
+    const msgId = newId("msg");
+    const traceId = newId("trace");
+    if (
+      !(await this.persistMessage(turn_id, {
+        id: msgId,
+        session_id: sessionId,
+        turn_id,
+        role: "assistant",
+        content: notice,
+        trace_id: traceId,
+        created_at: nowIso(),
+      }))
+    ) {
+      return;
+    }
+    if (
+      !(await this.persistTrace(turn_id, {
+        id: traceId,
+        session_id: sessionId,
+        turn_id,
+        type: "read_thrash",
+        message_id: msgId,
+        detail: {
+          action: "stop",
+          path: stop.path,
+          reads: stop.reads,
+          first_read_step: stop.firstReadStep,
+          progress: false,
+          content: notice,
+        },
+      }))
+    ) {
+      return;
+    }
+    await this.emitDoneAndMaybeTitle(sessionId, turn_id, "read_thrash");
   }
 
   /**
@@ -2068,7 +2756,8 @@ export class AgentRuntime {
     sessionId: string,
     turn_id: string,
     group: ToolCall[],
-  ): Promise<"ok" | "storage_failed"> {
+    step: number,
+  ): Promise<"ok" | "storage_failed" | { stopped: ThrashStop }> {
     this.emit({ type: "status", turn_id, phase: "tool" });
     const traceIds: string[] = [];
     for (const tc of group) {
@@ -2076,20 +2765,89 @@ export class AgentRuntime {
       if (traceId === "storage_failed") return "storage_failed";
       traceIds.push(traceId);
     }
+    // Guard and thrash checks run in request order before anything is executed,
+    // so A/B/A counting is deterministic inside a parallel group.
+    const preflights = group.map((tc) => this.readPreflight(tc, step));
+    const stopAt = preflights.findIndex((pre) => pre.stop != null);
+    if (stopAt >= 0) {
+      const stop = preflights[stopAt]!.stop!;
+      for (let k = 0; k < group.length; k++) {
+        const pre = preflights[k]!;
+        const content = [stop.note, pre.warn].filter(Boolean).join("\n");
+        const stored = await this.persistToolOutcome(
+          sessionId,
+          turn_id,
+          group[k]!,
+          { content, is_error: true },
+          { tool: group[k]!.function.name, is_error: true, read_thrash: true },
+          traceIds[k],
+        );
+        if (stored === "storage_failed") return "storage_failed";
+      }
+      return { stopped: stop };
+    }
+    for (const pre of preflights) {
+      if (pre.warn && !(await this.persistReadThrashWarn(sessionId, turn_id, pre))) {
+        return "storage_failed";
+      }
+      if (pre.refusal && !(await this.persistReadGuardTrace(sessionId, turn_id, pre, pre.refusal))) {
+        return "storage_failed";
+      }
+    }
     // Checked in order, so a repeat inside the group is seen against the call before it.
-    const repeats = group.map((tc) => this.repeatedRead(tc));
+    const repeats = group.map((tc, k) => (preflights[k]!.allow ? this.repeatedRead(tc) : undefined));
     const runs = await Promise.all(
       group.map(async (tc, k) => {
+        const pre = preflights[k]!;
+        if (pre.refusal) {
+          return {
+            result: { content: pre.refusal.note ?? "", is_error: true },
+            duration: 0,
+            kind: "refused" as const,
+          };
+        }
         const repeat = repeats[k];
-        if (repeat) return { result: repeat, duration: 0 };
+        if (repeat) {
+          return { result: repeat, duration: 0, kind: "duplicate" as const };
+        }
         const started = Date.now();
         const result = await this.tools.execute(tc.function.name, tc.function.arguments, this.toolContext(sessionId));
-        return { result, duration: Date.now() - started };
+        return { result, duration: Date.now() - started, kind: "ran" as const };
       }),
     );
     for (let k = 0; k < group.length; k++) {
       const tc = group[k]!;
-      const { result, duration } = runs[k]!;
+      const run = runs[k]!;
+      const pre = preflights[k]!;
+      let result = run.result;
+      let kind: "ran" | "refused" | "duplicate" = run.kind;
+      let reason = pre.refusal?.reason;
+      if (kind === "ran" && pre.key && pre.fullRead !== undefined) {
+        // The group runs concurrently, but the ledger advances in request order.
+        // A large read earlier in the same group can make this one a refusal.
+        const guard = this.readGuard.beforeRead({ key: pre.key, fullRead: pre.fullRead, step });
+        if (!guard.allow) {
+          if (!(await this.persistReadGuardTrace(sessionId, turn_id, pre, guard))) {
+            return "storage_failed";
+          }
+          result = { content: guard.note ?? "", is_error: true };
+          kind = "refused";
+          reason = guard.reason;
+        } else {
+          const { note } = this.readGuard.afterResult({
+            key: pre.key,
+            callId: tc.id,
+            fullRead: pre.fullRead,
+            estimatedTokens: estimateTextTokens(result.content),
+            keepTokens: this.turnLimits?.toolResultKeepTokens ?? 0,
+            isError: result.is_error,
+            step,
+            chars: result.content.length,
+          });
+          if (note) result.content += `\n${note}`;
+        }
+      }
+      if (pre.warn) result.content += `\n${pre.warn}`;
       const stored = await this.persistToolOutcome(
         sessionId,
         turn_id,
@@ -2098,8 +2856,9 @@ export class AgentRuntime {
         {
           tool: tc.function.name,
           is_error: result.is_error,
-          duration_ms: duration,
-          ...(repeats[k] ? { duplicate: true } : {}),
+          duration_ms: run.duration,
+          ...(kind === "duplicate" ? { duplicate: true } : {}),
+          ...(kind === "refused" ? { read_guard: true, reason } : {}),
         },
         traceIds[k],
       );

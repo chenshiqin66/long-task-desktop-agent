@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AgentRuntime, buildDefaultSystemPrompt } from "../src/runtime/agentRuntime.js";
 import { assembleContext, elideStaleToolResults } from "../src/context/assemble.js";
+import { estimateTextTokens, resolveTokenLimits } from "../src/context/tokenBudget.js";
 import { classifyToolCall } from "../src/tools/policy.js";
 import { MemoryStore } from "../src/memory/store.js";
 import { AUTO_MEMORY_OFF_LINE } from "../src/memory/prompt.js";
@@ -13,7 +14,7 @@ import { DEFAULT_AGENT_CONFIG, type AgentConfig, type Message } from "../src/typ
 import { rmWorkspace } from "./rmWorkspace.js";
 
 function config(): AgentConfig {
-  return { baseUrl: "http://127.0.0.1:9", model: "test-model", apiKey: "test-key", ...DEFAULT_AGENT_CONFIG };
+  return { baseUrl: "http://127.0.0.1:9", model: "test-model", apiKey: "test-key", ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000 };
 }
 
 function text(value: string): LlmStreamChunk {
@@ -202,7 +203,7 @@ describe("memory in the assembled context", () => {
       memory: "MEMORY BLOCK",
       history: [],
       currentUser: msg("u1", "user", "hi"),
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
       installedSkills: [{ name: "demo-skill", description: "Demo" }],
       extraSystem: "REMINDER",
     });
@@ -213,11 +214,21 @@ describe("memory in the assembled context", () => {
   });
 
   it("takes the memory length out of the history budget", () => {
-    const history = Array.from({ length: 30 }, (_, i) => msg(`m${i}`, i % 2 ? "assistant" : "user", `${i} ${"x".repeat(1000)}`));
-    const last = msg("u99", "user", "now");
-    const plain = assembleContext({ systemPrompt: "S", history, currentUser: last, contextCharLimit: 20_000 });
-    const withMemory = assembleContext({ systemPrompt: "S", memory: "M".repeat(8_000), history, currentUser: last, contextCharLimit: 20_000 });
-    expect(withMemory.messages.length).toBeLessThan(plain.messages.length);
+    const fixed = (memory: string) => ({
+      systemTokens: estimateTextTokens(`S\n\n${memory}`),
+      toolSchemaTokens: 0,
+      mediaTokenEstimate: 0,
+      currentMessageTokens: 0,
+    });
+    const model = { contextWindowTokens: 128_000 };
+    const plain = resolveTokenLimits({ model, fixed: fixed(""), mode: "normal" });
+    const memory = "M".repeat(8_000);
+    const withMemory = resolveTokenLimits({ model, fixed: fixed(memory), mode: "normal" });
+    expect(plain.ok && withMemory.ok).toBe(true);
+    if (!plain.ok || !withMemory.ok) return;
+    expect(plain.limits.historyTokenLimit - withMemory.limits.historyTokenLimit).toBe(
+      estimateTextTokens(memory),
+    );
   });
 
   it("shortens an old memory_read result like other bulk reads", () => {

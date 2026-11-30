@@ -198,7 +198,7 @@ describe("MCP permission does not arm the rest of the turn", () => {
     };
     const rt = new AgentRuntime({
       workspacePath: dir,
-      config: { ...DEFAULT_AGENT_CONFIG, baseUrl: "http://localhost", model: "test", apiKey: "k" },
+      config: { ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000, baseUrl: "http://localhost", model: "test", apiKey: "k" },
       provider,
       permissions: gate,
       tools: new ToolHost([fakeTool("write_file"), fakeTool("mcp__demo__ping")]),
@@ -226,7 +226,7 @@ describe("MCP permission does not arm the rest of the turn", () => {
     };
     const rt = new AgentRuntime({
       workspacePath: dir,
-      config: { ...DEFAULT_AGENT_CONFIG, baseUrl: "http://localhost", model: "test", apiKey: "k" },
+      config: { ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000, baseUrl: "http://localhost", model: "test", apiKey: "k" },
       provider,
       permissions: gate,
       tools: new ToolHost([fakeTool("mcp__demo__ping")]),

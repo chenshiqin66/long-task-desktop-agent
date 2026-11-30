@@ -5,9 +5,23 @@ import type { AgentConfig, Message, ToolCall, TraceEvent } from "../types.js";
 export type SubagentToolEvent =
   | { type: "tool_call"; tool_call: ToolCall }
   | { type: "tool_result"; tool_call_id: string; content: string; is_error: boolean };
-import { assembleContext } from "../context/assemble.js";
-import { projectAuditMessages, requestApproxChars, toolsFingerprint } from "../context/auditContext.js";
+import { assembleContext, buildSystemContent } from "../context/assemble.js";
+import { projectAuditMessages, toolsFingerprint } from "../context/auditContext.js";
 import { prepareOutbound } from "../context/images.js";
+import {
+  TURN_WARN_RATIO,
+  estimateJsonTokens,
+  estimateRequestTokens,
+  estimateTextTokens,
+  mediaTokenEstimateOfMessage,
+  messageTokenCost,
+  outboundMediaCounts,
+  resolveTokenLimits,
+} from "../context/tokenBudget.js";
+import {
+  createCalibrationStore,
+  type CalibrationStore,
+} from "../context/tokenCalibration.js";
 import type { LlmProvider } from "../provider/types.js";
 import { extractSkillTokens } from "../skills/tokens.js";
 import { listInstalledSkills, readInstalledSkillFile } from "../skills/installedSkills.js";
@@ -51,6 +65,8 @@ export async function runIsolatedSubagent(opts: {
   instructions?: string;
   /** Live tool rows for the parent transcript. Omit in tests that only check the receipt. */
   onTool?: (event: SubagentToolEvent) => void;
+  /** Calibration store. Tests pass a temporary file; production uses agent home. */
+  calibration?: CalibrationStore;
 }): Promise<ToolResult> {
   const agentId = opts.agentId ?? newId("subagent");
   const turnId = newId("turn");
@@ -100,6 +116,9 @@ export async function runIsolatedSubagent(opts: {
   let steps = 0;
   let finalText = "";
   let failed = false;
+  const calibration = opts.calibration ?? createCalibrationStore();
+  let turnTokensUsed = 0;
+  let turnLimitWarned = false;
 
   const finish = async (status: SubagentMeta["status"], result: ToolResult): Promise<ToolResult> => {
     await store.updateMeta({ status });
@@ -115,22 +134,98 @@ export async function runIsolatedSubagent(opts: {
         });
       }
 
+      const currentUser = messages[messages.length - 1]!;
+      const tools = opts.tools.listDefinitions();
+      const fingerprint = toolsFingerprint(tools);
+      const calibrationFactor = calibration.factorFor(opts.config.baseUrl, opts.config.model);
+      const resolution = resolveTokenLimits({
+        model: opts.config,
+        fixed: {
+          systemTokens: estimateTextTokens(
+            buildSystemContent({ systemPrompt, installedSkills: installed, skillBodies }),
+          ),
+          toolSchemaTokens: estimateJsonTokens(JSON.stringify(fingerprint.tools)),
+          mediaTokenEstimate: mediaTokenEstimateOfMessage(currentUser),
+          currentMessageTokens: messageTokenCost(currentUser),
+        },
+        mode: "normal",
+      });
+      if (!resolution.ok) {
+        failed = true;
+        finalText = `Subagent stopped: ${resolution.message}`;
+        await trace(store, opts.sessionId, turnId, "context_limit_exceeded", {
+          code: resolution.code,
+          message: resolution.message,
+        });
+        break;
+      }
+      const limits = resolution.limits;
       const ctx = assembleContext({
         systemPrompt,
         history: messages.slice(0, -1),
-        currentUser: messages[messages.length - 1]!,
-        contextCharLimit: opts.config.contextCharLimit,
+        currentUser,
         installedSkills: installed,
         skillBodies,
+        budget: {
+          historyTokenLimit: limits.historyTokenLimit,
+          toolResultKeepTokens: limits.toolResultKeepTokens,
+        },
       });
       const prepared = await prepareOutbound(ctx.messages, async () => null);
-      const fingerprint = toolsFingerprint(opts.tools.listDefinitions());
       const requestId = newId("trace");
+      const breakdown = estimateRequestTokens({
+        messages: prepared.messages,
+        toolsWire: fingerprint.tools,
+        media: outboundMediaCounts(prepared.messages),
+        calibrationFactor,
+      });
+      if (breakdown.requestTokenEstimate > limits.inputTokenLimit) {
+        failed = true;
+        finalText = "Subagent stopped: context limit exceeded.";
+        await trace(store, opts.sessionId, turnId, "context_limit_exceeded", {
+          request_id: requestId,
+          approx_tokens: breakdown.requestTokenEstimate,
+          input_token_limit: limits.inputTokenLimit,
+          breakdown: {
+            system_tokens: breakdown.systemTokens,
+            tool_schema_tokens: breakdown.toolSchemaTokens,
+            media_token_estimate: breakdown.mediaTokenEstimate,
+            current_message_tokens: breakdown.currentMessageTokens,
+            history_tokens: breakdown.historyTokens,
+          },
+        });
+        break;
+      }
+      const projected = turnTokensUsed + breakdown.requestTokenEstimate + limits.activeOutputTokens;
+      if (projected > limits.turnTokenLimit) {
+        failed = true;
+        finalText = "Subagent stopped: turn token limit reached.";
+        await trace(store, opts.sessionId, turnId, "turn_token_limit", {
+          action: "stop",
+          turn_tokens_used: turnTokensUsed,
+          projected_tokens: projected,
+          turn_token_limit: limits.turnTokenLimit,
+        });
+        break;
+      }
       await trace(store, opts.sessionId, turnId, "llm_request", {
         model: opts.config.model,
         context_id: requestId,
         message_count: prepared.messages.length,
-        approx_chars: requestApproxChars(prepared.messages, fingerprint.tools),
+        approx_tokens: breakdown.requestTokenEstimate,
+        raw_request_tokens: breakdown.rawRequestTokens,
+        calibration_factor: breakdown.calibrationFactor,
+        estimate_safety_factor: breakdown.estimateSafetyFactor,
+        input_token_limit: limits.inputTokenLimit,
+        context_target_tokens: limits.contextTargetTokens,
+        degrade_level: "normal",
+        breakdown: {
+          system_tokens: breakdown.systemTokens,
+          tool_schema_tokens: breakdown.toolSchemaTokens,
+          media_token_estimate: breakdown.mediaTokenEstimate,
+          current_message_tokens: breakdown.currentMessageTokens,
+          history_tokens: breakdown.historyTokens,
+        },
       });
       await store.appendContext(fingerprint.sha256, fingerprint.tools, {
         type: "request",
@@ -142,23 +237,32 @@ export async function runIsolatedSubagent(opts: {
 
       let assistantText = "";
       const toolCalls: ToolCall[] = [];
+      const llmWarnings: string[] = [];
       let llmError: string | undefined;
       let usage: TraceEvent["token_usage"];
       try {
         for await (const chunk of opts.provider.chatStream({
           messages: prepared.messages,
-          tools: opts.tools.listDefinitions(),
+          tools,
           model: opts.config.model,
+          maxTokens: limits.activeOutputTokens,
           signal: opts.signal,
         })) {
           if (opts.signal.aborted) break;
           if (chunk.type === "text" && chunk.text) assistantText += chunk.text;
           else if (chunk.type === "tool_call_delta" && chunk.tool_call) toolCalls.push(chunk.tool_call);
           else if (chunk.type === "usage") usage = chunk.usage;
+          else if (chunk.type === "warning" && chunk.warning) llmWarnings.push(chunk.warning);
           else if (chunk.type === "error") llmError = chunk.error ?? "llm error";
         }
       } catch (err) {
         if (!opts.signal.aborted) llmError = String(err);
+      }
+      for (const warning of llmWarnings) {
+        await trace(store, opts.sessionId, turnId, "llm_warning", {
+          request_id: requestId,
+          message: warning,
+        });
       }
 
       if (opts.signal.aborted) {
@@ -172,6 +276,20 @@ export async function runIsolatedSubagent(opts: {
         finalText = `Subagent model error: ${llmError}`;
         await trace(store, opts.sessionId, turnId, "llm_error", { error: llmError }, usage);
         break;
+      }
+
+      if (usage && (usage.prompt_tokens != null || usage.completion_tokens != null)) {
+        if (usage.prompt_tokens != null) {
+          void calibration.update(
+            opts.config.baseUrl,
+            opts.config.model,
+            usage.prompt_tokens,
+            breakdown.rawRequestTokens,
+          );
+        }
+        turnTokensUsed += (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0);
+      } else {
+        turnTokensUsed += breakdown.requestTokenEstimate + estimateTextTokens(assistantText);
       }
 
       const assistant: Message = {
@@ -188,7 +306,51 @@ export async function runIsolatedSubagent(opts: {
       await trace(store, opts.sessionId, turnId, "llm_response", {
         content_chars: assistantText.length,
         tool_calls: toolCalls.map((call) => call.function.name),
+        calibrated: usage?.prompt_tokens != null,
       }, usage);
+
+      if (!turnLimitWarned && turnTokensUsed >= TURN_WARN_RATIO * limits.turnTokenLimit) {
+        turnLimitWarned = true;
+        await trace(store, opts.sessionId, turnId, "turn_token_limit", {
+          action: "warn",
+          turn_tokens_used: turnTokensUsed,
+          turn_token_limit: limits.turnTokenLimit,
+        });
+      }
+      if (toolCalls.length > 0 && turnTokensUsed >= limits.turnTokenLimit) {
+        const stopContent = "Subagent stopped: turn token limit reached.";
+        for (const tc of toolCalls) {
+          opts.onTool?.({ type: "tool_call", tool_call: tc });
+          opts.onTool?.({
+            type: "tool_result",
+            tool_call_id: tc.id,
+            content: stopContent,
+            is_error: true,
+          });
+          const toolMsg: Message = {
+            id: newId("msg"),
+            session_id: opts.sessionId,
+            turn_id: turnId,
+            role: "tool",
+            name: tc.function.name,
+            tool_call_id: tc.id,
+            tool_call_arguments: tc.function.arguments,
+            content: stopContent,
+            is_error: true,
+            created_at: nowIso(),
+          };
+          messages.push(toolMsg);
+          await store.appendMessage(toolMsg);
+        }
+        await trace(store, opts.sessionId, turnId, "turn_token_limit", {
+          action: "stop",
+          turn_tokens_used: turnTokensUsed,
+          turn_token_limit: limits.turnTokenLimit,
+        });
+        failed = true;
+        finalText = stopContent;
+        break;
+      }
 
       if (toolCalls.length === 0) {
         finalText = assistantText;

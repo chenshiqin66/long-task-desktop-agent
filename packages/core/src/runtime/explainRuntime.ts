@@ -1,6 +1,20 @@
-import { assembleContext } from "../context/assemble.js";
-import { projectAuditMessages, requestApproxChars, toolsFingerprint } from "../context/auditContext.js";
-import { countOutboundImages, prepareOutbound } from "../context/images.js";
+import { assembleContext, buildSystemContent } from "../context/assemble.js";
+import { projectAuditMessages, toolsFingerprint } from "../context/auditContext.js";
+import { prepareOutbound } from "../context/images.js";
+import {
+  TURN_WARN_RATIO,
+  estimateJsonTokens,
+  estimateRequestTokens,
+  estimateTextTokens,
+  mediaTokenEstimateOfMessage,
+  messageTokenCost,
+  outboundMediaCounts,
+  resolveTokenLimits,
+} from "../context/tokenBudget.js";
+import {
+  createCalibrationStore,
+  type CalibrationStore,
+} from "../context/tokenCalibration.js";
 import {
   SYNTHETIC_INTERRUPTED_TOOL,
   findMissingToolResults,
@@ -41,7 +55,7 @@ export type ExplainEvent =
       type: "done";
       session_id: string;
       turn_id: string;
-      reason: "completed" | "max_steps" | "cancelled" | "error";
+      reason: "completed" | "max_steps" | "cancelled" | "error" | "turn_token_limit";
     };
 
 type Listener = (event: ExplainEvent) => void;
@@ -63,6 +77,9 @@ export class ExplainRuntime {
   private readonly provider: LlmProvider;
   private readonly config: AgentConfig;
   private readonly fetchImpl: typeof fetch | undefined;
+  private readonly calibration: CalibrationStore;
+  private turnTokensUsed = 0;
+  private turnLimitWarned = false;
   private listeners = new Set<Listener>();
   private abort: AbortController | null = null;
   private running = false;
@@ -74,6 +91,7 @@ export class ExplainRuntime {
     provider: LlmProvider;
     store?: ExplainStore;
     fetchImpl?: typeof fetch;
+    calibration?: CalibrationStore;
   }) {
     this.workspacePath = opts.workspacePath;
     this.config = opts.config;
@@ -81,6 +99,7 @@ export class ExplainRuntime {
     this.store = opts.store ?? new ExplainStore(opts.workspacePath);
     this.tools = new ToolHost([explainWebSearchTool()]);
     this.fetchImpl = opts.fetchImpl;
+    this.calibration = opts.calibration ?? createCalibrationStore();
   }
 
   get isRunning(): boolean {
@@ -202,16 +221,63 @@ export class ExplainRuntime {
 
   private async loop(sessionId: string, turnId: string): Promise<void> {
     let steps = 0;
+    this.turnTokensUsed = 0;
+    this.turnLimitWarned = false;
     while (this.abort && !this.abort.signal.aborted) {
       this.emit({ type: "status", session_id: sessionId, turn_id: turnId, phase: "assembling" });
       const history = await this.store.readMessages(sessionId);
       const currentUser = history[history.length - 1];
       if (!currentUser) return;
+      const tools = this.tools.listDefinitions();
+      const fingerprint = toolsFingerprint(tools);
+      const calibrationFactor = this.calibration.factorFor(this.config.baseUrl, this.config.model);
+      const resolution = resolveTokenLimits({
+        model: this.config,
+        fixed: {
+          systemTokens: estimateTextTokens(
+            buildSystemContent({ systemPrompt: EXPLAIN_SYSTEM_PROMPT }),
+          ),
+          toolSchemaTokens: estimateJsonTokens(JSON.stringify(fingerprint.tools)),
+          mediaTokenEstimate: mediaTokenEstimateOfMessage(currentUser),
+          currentMessageTokens: messageTokenCost(currentUser),
+        },
+        mode: "normal",
+      });
+      if (!resolution.ok) {
+        const notice = `${resolution.message}。本轮没有发送请求。`;
+        await this.store.appendMessage({
+          id: newId("msg"),
+          session_id: sessionId,
+          turn_id: turnId,
+          role: "assistant",
+          content: notice,
+          created_at: nowIso(),
+        });
+        await this.store.appendTrace({
+          session_id: sessionId,
+          turn_id: turnId,
+          type: "context_limit_exceeded",
+          detail: { code: resolution.code, message: notice },
+        });
+        this.emit({
+          type: "error",
+          session_id: sessionId,
+          turn_id: turnId,
+          message: notice,
+          code: resolution.code,
+        });
+        this.emit({ type: "done", session_id: sessionId, turn_id: turnId, reason: "error" });
+        return;
+      }
+      const limits = resolution.limits;
       const assembled = assembleContext({
         systemPrompt: EXPLAIN_SYSTEM_PROMPT,
         history: history.slice(0, -1),
         currentUser,
-        contextCharLimit: this.config.contextCharLimit,
+        budget: {
+          historyTokenLimit: limits.historyTokenLimit,
+          toolResultKeepTokens: limits.toolResultKeepTokens,
+        },
       });
       this.emit({ type: "status", session_id: sessionId, turn_id: turnId, phase: "llm" });
       const requestId = newId("trace");
@@ -232,7 +298,77 @@ export class ExplainRuntime {
           }
         },
       );
-      const fingerprint = toolsFingerprint(this.tools.listDefinitions());
+      const breakdown = estimateRequestTokens({
+        messages: prepared.messages,
+        toolsWire: fingerprint.tools,
+        media: outboundMediaCounts(prepared.messages),
+        calibrationFactor,
+      });
+      if (breakdown.requestTokenEstimate > limits.inputTokenLimit) {
+        const notice = `上下文超出模型可发送的输入上限（估算 ${breakdown.requestTokenEstimate} / ${limits.inputTokenLimit}）。没有发送请求。`;
+        await this.store.appendMessage({
+          id: newId("msg"),
+          session_id: sessionId,
+          turn_id: turnId,
+          role: "assistant",
+          content: notice,
+          created_at: nowIso(),
+        });
+        await this.store.appendTrace({
+          session_id: sessionId,
+          turn_id: turnId,
+          type: "context_limit_exceeded",
+          detail: {
+            request_id: requestId,
+            approx_tokens: breakdown.requestTokenEstimate,
+            raw_request_tokens: breakdown.rawRequestTokens,
+            input_token_limit: limits.inputTokenLimit,
+            breakdown: {
+              system_tokens: breakdown.systemTokens,
+              tool_schema_tokens: breakdown.toolSchemaTokens,
+              media_token_estimate: breakdown.mediaTokenEstimate,
+              current_message_tokens: breakdown.currentMessageTokens,
+              history_tokens: breakdown.historyTokens,
+            },
+            content: notice,
+          },
+        });
+        this.emit({
+          type: "error",
+          session_id: sessionId,
+          turn_id: turnId,
+          message: notice,
+          code: "context_limit_exceeded",
+        });
+        this.emit({ type: "done", session_id: sessionId, turn_id: turnId, reason: "error" });
+        return;
+      }
+      const projected = this.turnTokensUsed + breakdown.requestTokenEstimate + limits.activeOutputTokens;
+      if (projected > limits.turnTokenLimit) {
+        const notice = `本轮的 token 用量会超过上限（已用 ${this.turnTokensUsed}，下一次预计到 ${projected} / ${limits.turnTokenLimit}）。已停止。`;
+        await this.store.appendMessage({
+          id: newId("msg"),
+          session_id: sessionId,
+          turn_id: turnId,
+          role: "assistant",
+          content: notice,
+          created_at: nowIso(),
+        });
+        await this.store.appendTrace({
+          session_id: sessionId,
+          turn_id: turnId,
+          type: "turn_token_limit",
+          detail: {
+            action: "stop",
+            turn_tokens_used: this.turnTokensUsed,
+            projected_tokens: projected,
+            turn_token_limit: limits.turnTokenLimit,
+            content: notice,
+          },
+        });
+        this.emit({ type: "done", session_id: sessionId, turn_id: turnId, reason: "turn_token_limit" });
+        return;
+      }
       await this.store.appendContext({
         sessionId,
         id: requestId,
@@ -250,21 +386,36 @@ export class ExplainRuntime {
         detail: {
           model: this.config.model,
           message_count: prepared.messages.length,
-          approx_chars: requestApproxChars(prepared.messages, fingerprint.tools),
-          image_count: countOutboundImages(prepared.messages),
+          approx_tokens: breakdown.requestTokenEstimate,
+          raw_request_tokens: breakdown.rawRequestTokens,
+          calibration_factor: breakdown.calibrationFactor,
+          estimate_safety_factor: breakdown.estimateSafetyFactor,
+          input_token_limit: limits.inputTokenLimit,
+          context_target_tokens: limits.contextTargetTokens,
+          degrade_level: "normal",
+          breakdown: {
+            system_tokens: breakdown.systemTokens,
+            tool_schema_tokens: breakdown.toolSchemaTokens,
+            media_token_estimate: breakdown.mediaTokenEstimate,
+            current_message_tokens: breakdown.currentMessageTokens,
+            history_tokens: breakdown.historyTokens,
+          },
+          image_count: prepared.sentImages.reduce((n, row) => n + row.length, 0),
           context_id: requestId,
         },
       });
 
       let assistantText = "";
       const toolCalls: ToolCall[] = [];
+      const llmWarnings: string[] = [];
       let llmError: string | undefined;
       let usage: TraceEvent["token_usage"];
       try {
         for await (const chunk of this.provider.chatStream({
           messages: prepared.messages,
-          tools: this.tools.listDefinitions(),
+          tools,
           model: this.config.model,
+          maxTokens: limits.activeOutputTokens,
           signal: this.abort.signal,
         })) {
           if (this.abort.signal.aborted) break;
@@ -281,6 +432,8 @@ export class ExplainRuntime {
             });
           } else if (chunk.type === "usage") {
             usage = chunk.usage;
+          } else if (chunk.type === "warning" && chunk.warning) {
+            llmWarnings.push(chunk.warning);
           } else if (chunk.type === "error") {
             llmError = chunk.error ?? "llm error";
           }
@@ -292,6 +445,15 @@ export class ExplainRuntime {
       if (this.abort.signal.aborted) {
         await this.persistCancelNote(sessionId, turnId, assistantText);
         return;
+      }
+      for (const warning of llmWarnings) {
+        await this.store.appendTrace({
+          session_id: sessionId,
+          turn_id: turnId,
+          type: "llm_warning",
+          request_id: requestId,
+          detail: { message: warning },
+        });
       }
       if (llmError) {
         await this.store.appendTrace({
@@ -305,6 +467,20 @@ export class ExplainRuntime {
         this.emit({ type: "error", session_id: sessionId, turn_id: turnId, message: llmError, code: "llm_error" });
         this.emit({ type: "done", session_id: sessionId, turn_id: turnId, reason: "error" });
         return;
+      }
+
+      if (usage && (usage.prompt_tokens != null || usage.completion_tokens != null)) {
+        if (usage.prompt_tokens != null) {
+          void this.calibration.update(
+            this.config.baseUrl,
+            this.config.model,
+            usage.prompt_tokens,
+            breakdown.rawRequestTokens,
+          );
+        }
+        this.turnTokensUsed += (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0);
+      } else {
+        this.turnTokensUsed += breakdown.requestTokenEstimate + estimateTextTokens(assistantText);
       }
 
       await this.store.appendMessage({
@@ -322,8 +498,54 @@ export class ExplainRuntime {
         type: "llm_response",
         request_id: requestId,
         ...(usage ? { token_usage: usage } : {}),
-        detail: { content_chars: assistantText.length, tool_calls: toolCalls.length },
+        detail: {
+          content_chars: assistantText.length,
+          tool_calls: toolCalls.length,
+          calibrated: usage?.prompt_tokens != null,
+        },
       });
+
+      if (!this.turnLimitWarned && this.turnTokensUsed >= TURN_WARN_RATIO * limits.turnTokenLimit) {
+        this.turnLimitWarned = true;
+        const warnNotice = `本轮 token 用量已到 ${Math.floor((this.turnTokensUsed / limits.turnTokenLimit) * 100)}%，接近本轮上限（${limits.turnTokenLimit}）。到上限后本轮会停止。`;
+        this.emit({ type: "text", session_id: sessionId, turn_id: turnId, delta: warnNotice });
+        await this.store.appendTrace({
+          session_id: sessionId,
+          turn_id: turnId,
+          type: "turn_token_limit",
+          detail: {
+            action: "warn",
+            turn_tokens_used: this.turnTokensUsed,
+            turn_token_limit: limits.turnTokenLimit,
+          },
+        });
+      }
+      if (toolCalls.length > 0 && this.turnTokensUsed >= limits.turnTokenLimit) {
+        await this.closeTools(sessionId, turnId, toolCalls, "Cancelled: turn token limit reached.");
+        const notice = `已达到本轮 token 上限（${this.turnTokensUsed} / ${limits.turnTokenLimit}）。已停止，未执行这批工具调用。`;
+        this.emit({ type: "text", session_id: sessionId, turn_id: turnId, delta: notice });
+        await this.store.appendMessage({
+          id: newId("msg"),
+          session_id: sessionId,
+          turn_id: turnId,
+          role: "assistant",
+          content: notice,
+          created_at: nowIso(),
+        });
+        await this.store.appendTrace({
+          session_id: sessionId,
+          turn_id: turnId,
+          type: "turn_token_limit",
+          detail: {
+            action: "stop",
+            turn_tokens_used: this.turnTokensUsed,
+            turn_token_limit: limits.turnTokenLimit,
+            content: notice,
+          },
+        });
+        this.emit({ type: "done", session_id: sessionId, turn_id: turnId, reason: "turn_token_limit" });
+        return;
+      }
 
       if (!toolCalls.length) {
         this.emit({ type: "done", session_id: sessionId, turn_id: turnId, reason: "completed" });

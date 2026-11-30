@@ -34,7 +34,7 @@ describe("assembleContext", () => {
       systemPrompt: "You are a coding agent.",
       history,
       currentUser: current,
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     expect(assembled.messages[0].role).toBe("system");
     expect(assembled.messages[0].content).toBe("You are a coding agent.");
@@ -78,7 +78,7 @@ describe("assembleContext", () => {
       systemPrompt: "sys",
       history: [assistant],
       currentUser: tool,
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     const sent = assembled.messages.find((m) => m.role === "assistant");
     const note = JSON.parse(sent?.tool_calls?.[0]?.function.arguments ?? "{}").note as string;
@@ -121,7 +121,7 @@ describe("assembleContext", () => {
       systemPrompt: "sys",
       history: [assistant],
       currentUser: failed,
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     }).messages.find((m) => m.role === "assistant");
     expect(sentFailed?.tool_calls?.[0]?.function.arguments).toBe(args);
 
@@ -136,7 +136,7 @@ describe("assembleContext", () => {
         content: "continue",
         created_at: "2026-10-30T00:00:02.000Z",
       },
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     }).messages.find((m) => m.role === "assistant");
     expect(sentOpen?.tool_calls?.[0]?.function.arguments).toBe(args);
   });
@@ -179,7 +179,7 @@ describe("assembleContext", () => {
         content: "next",
         created_at: "2026-10-30T00:00:02.000Z",
       },
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     const sent = assembled.messages.find((m) => m.role === "assistant");
     const note = JSON.parse(sent?.tool_calls?.[0]?.function.arguments ?? "{}").note as string;
@@ -226,7 +226,7 @@ describe("assembleContext", () => {
         leftTool,
       ],
       currentUser: rightTool,
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     const sentOld = assembled.messages.find((m) => m.tool_call_id === "call_old");
     const sentLeft = assembled.messages.find((m) => m.tool_call_id === "call_left");
@@ -264,7 +264,7 @@ describe("assembleContext", () => {
         content: right,
         arguments: { path: "right.ts" },
       }),
-      contextCharLimit: 500,
+      budget: { historyTokenLimit: 100, toolResultKeepTokens: 50 },
     });
     expect(assembled.messages.find((m) => m.tool_call_id === "call_left")?.content).toBe(left);
     expect(assembled.messages.find((m) => m.tool_call_id === "call_right")?.content).toBe(right);
@@ -286,7 +286,7 @@ describe("assembleContext", () => {
         }),
       ],
       currentUser: userMessage("u1", "t1", "continue"),
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     const stubbedSearch = assembled.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "";
     expect(stubbedSearch).toContain("此前 keyword_search 的结果已省略（src，600 字）");
@@ -320,7 +320,7 @@ describe("assembleContext", () => {
         content: "fresh",
         arguments: { path: "now.ts" },
       }),
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     expect(assembled.messages.find((m) => m.tool_call_id === "call_skill")?.content).toBe(body);
     expect(assembled.messages.find((m) => m.tool_call_id === "call_read")?.content).toBe("fresh");
@@ -345,7 +345,7 @@ describe("assembleContext", () => {
         toolMessage({ id: "sub", callId: "call_sub", name: "subagent", content: long, arguments: { task: "look" } }),
       ],
       currentUser: userMessage("u2", "t1", "next"),
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     expect(assembled.messages.find((m) => m.tool_call_id === "call_short")?.content).toBe(short);
     expect(assembled.messages.find((m) => m.tool_call_id === "call_ask")?.content).toBe(long);
@@ -387,7 +387,7 @@ describe("assembleContext", () => {
         }),
       ],
       currentUser: userMessage("u2", "t1", "next"),
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     const sh = assembled.messages.find((m) => m.tool_call_id === "call_sh")?.content ?? "";
     expect(sh).toContain("此前 powershell 的结果已省略（Get-ChildItem，900 字）");
@@ -431,7 +431,7 @@ describe("assembleContext", () => {
         }),
       ],
       currentUser: userMessage("u2", "t2", "go on"),
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     const overwritten = assembled.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "";
     expect(overwritten).toContain("此前 read_file 的结果已省略（note.html，700 字）");
@@ -469,7 +469,7 @@ describe("assembleContext", () => {
       systemPrompt: "sys",
       history: [assistant, failed],
       currentUser: userMessage("u", "t2", "continue"),
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     }).messages.find((m) => m.role === "assistant");
     expect(kept?.tool_calls?.[0]?.function.arguments).toBe(args);
 
@@ -488,7 +488,7 @@ describe("assembleContext", () => {
         },
       ],
       currentUser: userMessage("u2", "t3", "and now?"),
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     }).messages.find((m) => m.tool_calls?.[0]?.id === "call_write");
     const note = JSON.parse(stubbed?.tool_calls?.[0]?.function.arguments ?? "{}").note as string;
     expect(note).toContain("write_file 写入 a.html 的内容，共 800 字");
@@ -519,7 +519,7 @@ describe("assembleContext", () => {
         original,
       ],
       currentUser: userMessage("u1", "t1", "continue"),
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     const stub = assembled.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "";
     expect(stub).toContain("此前 read_file 的结果已省略（docker/install.sh，");
@@ -554,7 +554,7 @@ describe("assembleContext", () => {
       systemPrompt: "sys",
       history,
       currentUser: userMessage("u1", "t1", "next"),
-      contextCharLimit: 100_000,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     });
     const stubs = assembled.messages.filter((m) => m.role === "tool" && String(m.content).includes("的结果已省略"));
     expect(stubs).toHaveLength(80);
@@ -569,7 +569,25 @@ describe("assembleContext", () => {
     expect(originals.every((m) => m.content === body)).toBe(true);
   });
 
-  it("counts the last message's tool arguments against the history budget", () => {
+  it("maps outbound rows back to raw messages and marks synthetic repairs", () => {
+    const history: Message[] = [
+      userMessage("u1", "t0", "first"),
+      assistantCall("a1", "t0", "call_open", "read_file", { path: "x.ts" }),
+    ];
+    const current = userMessage("u2", "t1", "now");
+    const out = assembleContext({
+      systemPrompt: "S",
+      history,
+      currentUser: current,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
+    });
+    expect(out.sourceIndices).toHaveLength(out.messages.length);
+    expect(out.sourceIndices[0]).toBe(-1);
+    expect(out.messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool", "user"]);
+    expect(out.sourceIndices).toEqual([-1, 0, 1, -1, 2]);
+  });
+
+  it("drops old history when the resolved history budget is small", () => {
     const prose = "P".repeat(2000);
     const assembled = assembleContext({
       systemPrompt: "sys",
@@ -595,7 +613,7 @@ describe("assembleContext", () => {
         ],
         created_at: "2026-10-30T00:00:02.000Z",
       },
-      contextCharLimit: 4500,
+      budget: { historyTokenLimit: 100, toolResultKeepTokens: 50 },
     });
     expect(assembled.messages.some((m) => m.content === "ok")).toBe(false);
     expect(assembled.messages.some((m) => m.content === prose)).toBe(true);

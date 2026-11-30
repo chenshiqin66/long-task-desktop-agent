@@ -59,7 +59,7 @@ function makeRuntime(
                 ? "bigmodel"
                 : "test",
       apiKey: "sk-test",
-      ...DEFAULT_AGENT_CONFIG,
+      ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000,
       kind,
       ...(kind === "video"
         ? {

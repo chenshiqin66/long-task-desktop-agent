@@ -6,8 +6,13 @@ import {
   type SkillBodyAttachment,
   type SkillCatalogEntry,
 } from "../skills/prompt.js";
-import { compressMessages, messageWireChars } from "./compress.js";
+import { compressMessages } from "./compress.js";
+import { messageTokenCost } from "./tokenBudget.js";
 import { buildOmittedResult } from "./elideSummary.js";
+import {
+  readTargetFromArguments,
+  type ReadTarget,
+} from "./readTarget.js";
 import {
   SYNTHETIC_INTERRUPTED_TOOL,
   repairToolCallPairs,
@@ -17,8 +22,44 @@ import { newId, nowIso } from "../ids.js";
 
 /** Arguments longer than this are replaced on the outbound copy after a successful write. */
 const TOOL_ARG_OMIT_THRESHOLD = 500;
-/** Share of contextCharLimit that the current turn's tool results may fill before the oldest are shortened. */
-const TURN_RESULT_SHARE = 0.5;
+
+/** Token limits the runtime resolved before assembly. */
+export interface AssembleTokenBudget {
+  historyTokenLimit: number;
+  toolResultKeepTokens: number;
+}
+
+export type { ReadTarget } from "./readTarget.js";
+
+export type ElisionReason = "stale" | "overwritten" | "error";
+
+/**
+ * Reports what this request did to read_file bodies. The parent runtime's
+ * read guard owns the ledger; subagents and the explain pane pass nothing.
+ */
+export interface RetentionSink {
+  onElided(
+    toolName: string,
+    target: ReadTarget | null,
+    callId: string,
+    turnId: string,
+    reason: ElisionReason,
+  ): void;
+  onDropped(
+    toolName: string,
+    target: ReadTarget | null,
+    callId: string,
+    turnId: string,
+  ): void;
+  onForcedSummary(
+    toolName: string,
+    target: ReadTarget | null,
+    callId: string,
+    turnId: string,
+    level: "summary" | "stub",
+  ): void;
+  onOffloaded(toolName: string, target: ReadTarget | null, turnId: string): void;
+}
 
 export type OutboundContent =
   | string
@@ -44,41 +85,56 @@ export interface AssembledMessage {
 
 export interface AssembledContext {
   messages: AssembledMessage[];
+  /**
+   * Parallel to messages: index into [history..., currentUser] for each row.
+   * System is -1; a synthetic repair has no source and is also -1. Degradation
+   * uses this to keep manifests and retention targets on the right raw message.
+   */
+  sourceIndices: number[];
 }
 
-export function assembleContext(opts: {
+export interface SystemContentInput {
   systemPrompt: string;
   /** Instruction files and memory for this turn. Between the system prompt and the skill catalog. */
   memory?: string;
-  history: Message[];
-  currentUser: Message;
-  contextCharLimit: number;
   installedSkills?: SkillCatalogEntry[];
   skillBodies?: SkillBodyAttachment[];
   /** Attached for this request only. Not written into the session transcript. */
   extraSystem?: string;
-}): AssembledContext {
-  const preface = [
+}
+
+/** The exact system string both the estimator and the request use. */
+export function buildSystemContent(opts: SystemContentInput): string {
+  return [
     opts.systemPrompt,
     opts.memory ?? "",
     renderInstalledSkills(opts.installedSkills ?? []),
     renderSkillBodies(opts.skillBodies ?? []),
     opts.extraSystem ?? "",
-  ].filter((part) => part.length > 0);
-  const systemContent = preface.join("\n\n");
+  ]
+    .filter((part) => part.length > 0)
+    .join("\n\n");
+}
+
+export function assembleContext(
+  opts: SystemContentInput & {
+    history: Message[];
+    currentUser: Message;
+    budget: AssembleTokenBudget;
+    retention?: RetentionSink;
+  },
+): AssembledContext {
+  const systemContent = buildSystemContent(opts);
   // Outbound copy only. Disk jsonl stays complete.
   const prepared = elidePriorReadSkills(elideStaleFailedWrites(elideSettledWrites([...opts.history, opts.currentUser])));
-  const keepCalls = currentTurnKeepIds(prepared, Math.floor(opts.contextCharLimit * TURN_RESULT_SHARE));
-  const viewed = elideStaleToolResults(prepared, keepCalls);
+  const keepCalls = currentTurnKeepIds(prepared, opts.budget.toolResultKeepTokens);
+  const viewed = elideStaleToolResults(prepared, keepCalls, opts.retention);
   const history = viewed.slice(0, -1);
   const currentUser = viewed[viewed.length - 1]!;
-  const budget = Math.max(
-    1000,
-    opts.contextCharLimit - systemContent.length - messageWireChars(currentUser) - 100,
-  );
   const compressed = compressMessages(history, {
-    contextCharLimit: budget,
+    tokenLimit: opts.budget.historyTokenLimit,
     protectIds: protectIdsForCalls(viewed, keepCalls),
+    retention: opts.retention,
   });
   // Repair after joining: orphans may sit at end of history with currentUser after them.
   const repaired = repairToolCallPairs([...compressed, currentUser], (info: MissingToolResult) => ({
@@ -92,11 +148,15 @@ export function assembleContext(opts: {
     is_error: true,
     created_at: nowIso(),
   }));
+  const all = [...opts.history, opts.currentUser];
+  const sourceOf = new Map<string, number>();
+  all.forEach((message, index) => sourceOf.set(message.id, index));
   const messages: AssembledMessage[] = [
     { role: "system", content: systemContent },
     ...repaired.map(toAssembled),
   ];
-  return { messages };
+  const sourceIndices = [-1, ...repaired.map((message) => sourceOf.get(message.id) ?? -1)];
+  return { messages, sourceIndices };
 }
 
 function toolWriteSucceeded(m: Message): boolean {
@@ -215,11 +275,11 @@ export function elideStaleFailedWrites(messages: Message[]): Message[] {
  * Call ids whose results stay in full:
  * - the latest batch of tool calls, always, even over budget (the model just got these);
  * - the other tool results of the current user turn, newest first, until their total
- *   would pass keepChars. Older results in the turn are shortened like any other
+ *   would pass keepTokens. Older results in the turn are shortened like any other
  *   stale result. Without the cap, a long turn would keep every read and push the
  *   request past the context budget.
  */
-export function currentTurnKeepIds(messages: Message[], keepChars: number): Set<string> {
+export function currentTurnKeepIds(messages: Message[], keepTokens: number): Set<string> {
   let currentTurn = "";
   for (const message of messages) {
     if (message.role === "user") currentTurn = message.turn_id;
@@ -235,14 +295,14 @@ export function currentTurnKeepIds(messages: Message[], keepChars: number): Set<
   for (const message of messages) {
     if (message.role !== "tool" || !message.tool_call_id || !latestIds.has(message.tool_call_id)) continue;
     ids.add(message.tool_call_id);
-    used += message.content.length;
+    used += messageTokenCost(message);
   }
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
     if (message.turn_id !== currentTurn || message.role !== "tool" || !message.tool_call_id) continue;
     if (ids.has(message.tool_call_id)) continue;
-    used += message.content.length;
-    if (used > keepChars) break;
+    used += messageTokenCost(message);
+    if (used > keepTokens) break;
     ids.add(message.tool_call_id);
   }
   return ids;
@@ -347,18 +407,38 @@ function resultNote(name: string, overwritten: boolean, isError: boolean): strin
 }
 
 /** Outbound copy only. Tool bodies the model has already used become a short extract plus a length cap. */
-export function elideStaleToolResults(messages: Message[], keepCalls: ReadonlySet<string>): Message[] {
+export function elideStaleToolResults(
+  messages: Message[],
+  keepCalls: ReadonlySet<string>,
+  retention?: RetentionSink,
+): Message[] {
   const writes = successfulWritePaths(messages);
   return messages.map((message, index) => {
     if (message.role !== "tool" || !message.name || !isBulkResult(message.name)) return message;
     if (message.tool_call_id && keepCalls.has(message.tool_call_id)) return message;
     if (message.content.length <= TOOL_ARG_OMIT_THRESHOLD) return message;
     if (message.name === "read_skill" && message.is_error !== true) {
+      retention?.onElided(
+        message.name,
+        readTargetFromArguments(message.tool_call_arguments),
+        message.tool_call_id ?? "",
+        message.turn_id,
+        "stale",
+      );
       return { ...message, content: stubFromToolMessage(message) };
     }
     const args = toolArgs(message);
     const path = normPath(argString(args, "path"));
     const overwritten = path.length > 0 && writes.some((write) => write.index > index && write.path === path);
+    const reason: ElisionReason =
+      message.is_error === true ? "error" : overwritten ? "overwritten" : "stale";
+    retention?.onElided(
+      message.name,
+      readTargetFromArguments(message.tool_call_arguments),
+      message.tool_call_id ?? "",
+      message.turn_id,
+      reason,
+    );
     const detail =
       message.name === "web_search"
         ? preview(argString(args, "query"))

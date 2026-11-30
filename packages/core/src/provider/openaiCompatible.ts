@@ -82,8 +82,26 @@ export class OpenAICompatibleProvider implements LlmProvider {
   }
 
   async *chatStream(req: LlmChatRequest): AsyncIterable<LlmStreamChunk> {
-    const retry = yield* this.openStream(req, true);
-    if (retry) yield* this.openStream(req, false);
+    let useMaxTokens = req.maxTokens != null;
+    let includeUsage = true;
+    // At most two shape fallbacks: drop max_tokens, then drop stream_options.
+    for (let fallbacks = 0; ; ) {
+      const retry = yield* this.openStream(req, { includeUsage, useMaxTokens });
+      if (!retry || fallbacks >= 2) return;
+      if (retry === "max_tokens" && useMaxTokens) {
+        useMaxTokens = false;
+        fallbacks += 1;
+        yield { type: "warning", warning: "endpoint rejected max_tokens; retried without it" };
+        continue;
+      }
+      if (retry === "stream_options" && includeUsage) {
+        includeUsage = false;
+        fallbacks += 1;
+        yield { type: "warning", warning: "endpoint rejected stream_options; retried without usage" };
+        continue;
+      }
+      return;
+    }
   }
 
   async generateImage(req: ImageGenRequest): Promise<ImageGenResult> {
@@ -242,8 +260,8 @@ export class OpenAICompatibleProvider implements LlmProvider {
 
   private async *openStream(
     req: LlmChatRequest,
-    includeUsage: boolean,
-  ): AsyncGenerator<LlmStreamChunk, boolean | undefined> {
+    opts: { includeUsage: boolean; useMaxTokens: boolean },
+  ): AsyncGenerator<LlmStreamChunk, "max_tokens" | "stream_options" | undefined> {
     const url = `${this.baseUrl}/chat/completions`;
     const tools = req.tools.map((t) => ({
       type: "function",
@@ -263,7 +281,8 @@ export class OpenAICompatibleProvider implements LlmProvider {
           messages: req.messages,
           tools: tools.length ? tools : undefined,
           stream: true,
-          ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
+          ...(opts.useMaxTokens ? { max_tokens: req.maxTokens } : {}),
+          ...(opts.includeUsage ? { stream_options: { include_usage: true } } : {}),
         }),
         signal: req.signal,
       });
@@ -275,9 +294,12 @@ export class OpenAICompatibleProvider implements LlmProvider {
     }
     if (!res.ok) {
       const text = await res.text();
-      if (includeUsage && res.status === 400 && /stream_options/i.test(text)) return true;
+      if (res.status === 400 && opts.useMaxTokens && /max_tokens/i.test(text)) return "max_tokens";
+      if (res.status === 400 && opts.includeUsage && /stream_options/i.test(text)) {
+        return "stream_options";
+      }
       yield { type: "error", error: `HTTP ${res.status}: ${text}` };
-      return false;
+      return undefined;
     }
     if (!res.body) {
       yield { type: "error", error: "Empty response body" };

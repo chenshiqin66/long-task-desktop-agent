@@ -12,7 +12,7 @@ import { InboxStore } from "../src/store/inboxStore.js";
 import { rmWorkspace } from "./rmWorkspace.js";
 
 function config(): AgentConfig {
-  return { baseUrl: "http://localhost", model: "test", apiKey: "sk-test", ...DEFAULT_AGENT_CONFIG };
+  return { baseUrl: "http://localhost", model: "test", apiKey: "sk-test", ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000 };
 }
 
 function systemText(req: LlmChatRequest): string {

@@ -98,6 +98,10 @@ type StoredModel = {
   model: string;
   apiKey: string;
   kind?: ModelKind;
+  contextWindowTokens?: number;
+  maxOutputTokens?: number;
+  contextTargetTokens?: number;
+  turnTokenLimit?: number;
   video?: VideoModelOptions;
   videoByModel?: VideoByModel;
   tts?: TtsModelOptions;
@@ -334,6 +338,11 @@ export function attachModelsLibrary(
   const imagePromptGroup = form.querySelector("#model-image-prompt-group") as HTMLElement;
   const imagePromptNote = form.querySelector("#model-image-prompt-note") as HTMLElement;
   const imageBaseUrlHint = form.querySelector("#model-image-baseurl-hint") as HTMLElement | null;
+  const tokenOptions = form.querySelector("#model-token-options") as HTMLElement | null;
+  const contextWindowInput = form.querySelector("#model-context-window") as HTMLInputElement | null;
+  const maxOutputInput = form.querySelector("#model-max-output") as HTMLInputElement | null;
+  const contextTargetInput = form.querySelector("#model-context-target") as HTMLInputElement | null;
+  const turnLimitInput = form.querySelector("#model-turn-limit") as HTMLInputElement | null;
 
   let editing: string | null = null;
   let painting = false;
@@ -701,6 +710,49 @@ export function attachModelsLibrary(
     if (videoBaseUrlHint) videoBaseUrlHint.hidden = !video;
     if (imageBaseUrlHint) imageBaseUrlHint.hidden = !image;
     if (speechBaseUrlHint) speechBaseUrlHint.hidden = !speech;
+    if (tokenOptions) tokenOptions.hidden = kind !== "text";
+  }
+
+  function paintTokenFields(entry?: StoredModel): void {
+    if (!contextWindowInput || !maxOutputInput || !contextTargetInput || !turnLimitInput) return;
+    contextWindowInput.value =
+      entry === undefined ? "128000" : entry?.contextWindowTokens != null ? String(entry.contextWindowTokens) : "";
+    maxOutputInput.value =
+      entry === undefined ? "8000" : entry?.maxOutputTokens != null ? String(entry.maxOutputTokens) : "";
+    contextTargetInput.value =
+      entry?.contextTargetTokens != null ? String(entry.contextTargetTokens) : "";
+    turnLimitInput.value = entry?.turnTokenLimit != null ? String(entry.turnTokenLimit) : "";
+  }
+
+  function readTokenFields(): Pick<
+    StoredModel,
+    "contextWindowTokens" | "maxOutputTokens" | "contextTargetTokens" | "turnTokenLimit"
+  > {
+    const window = Number(contextWindowInput?.value);
+    if (!Number.isInteger(window) || window < 4_096) {
+      throw new Error("请填写上下文窗口（至少 4096 tokens）");
+    }
+    const optional = (input: HTMLInputElement | null, label: string, min: number): number | undefined => {
+      const raw = input?.value.trim() ?? "";
+      if (!raw) return undefined;
+      const value = Number(raw);
+      if (!Number.isInteger(value) || value < min) {
+        throw new Error(`${label} 必须是不少于 ${min} 的整数`);
+      }
+      return value;
+    };
+    const maxOutput = optional(maxOutputInput, "输出上限", 256);
+    if (maxOutput != null && maxOutput >= window) {
+      throw new Error("输出上限必须小于上下文窗口");
+    }
+    const target = optional(contextTargetInput, "软目标", 1);
+    const turnLimit = optional(turnLimitInput, "轮上限", 1);
+    return {
+      contextWindowTokens: window,
+      ...(maxOutput != null ? { maxOutputTokens: maxOutput } : {}),
+      ...(target != null ? { contextTargetTokens: target } : {}),
+      ...(turnLimit != null ? { turnTokenLimit: turnLimit } : {}),
+    };
   }
 
   function paintTtsFields(entry?: StoredModel): void {
@@ -769,6 +821,7 @@ export function attachModelsLibrary(
     } else {
       paintTtsFields();
     }
+    paintTokenFields(entry);
     formError.hidden = true;
     modalTitle.textContent = editing ? "编辑模型" : "添加模型";
     if (!modal.open) modal.showModal();
@@ -962,9 +1015,17 @@ export function attachModelsLibrary(
       kind === "tts"
         ? `音色 ${normalizeTts(entry.tts).speaker} · ${normalizeTts(entry.tts).format}`
         : "";
+    const tokenLine =
+      kind === "text"
+        ? entry.contextWindowTokens != null
+          ? `窗口 ${entry.contextWindowTokens} tokens${entry.maxOutputTokens != null ? ` · 输出 ${entry.maxOutputTokens}` : ""}`
+          : "未配置上下文窗口"
+        : "";
     const speechHost =
       kind === "tts" || kind === "asr" ? "openspeech.bytedance.com" : entry.baseUrl || "未填写 Base URL";
-    summary.textContent = [speechHost, videoLine, imageLine, ttsLine].filter(Boolean).join(" · ");
+    summary.textContent = [speechHost, tokenLine, videoLine, imageLine, ttsLine]
+      .filter(Boolean)
+      .join(" · ");
     // The row elides long URLs on narrow windows; keep the full value on hover.
     summary.title = summary.textContent;
     if (isAsrSide && asrCurrent) {
@@ -1208,6 +1269,12 @@ export function attachModelsLibrary(
       const cur = (await loadConfig()) ?? emptyConfig();
       const models = [...(cur.models ?? [])];
       const id = editing ?? newModelId();
+      // A new text model is prefilled with 128k / 8k. The window is required;
+      // the other three stay empty when the user wants the derived value.
+      const tokenFields: Pick<
+        StoredModel,
+        "contextWindowTokens" | "maxOutputTokens" | "contextTargetTokens" | "turnTokenLimit"
+      > = kind === "text" ? readTokenFields() : {};
       const entry: StoredModel = {
         id,
         name,
@@ -1215,6 +1282,7 @@ export function attachModelsLibrary(
         model,
         apiKey,
         kind,
+        ...tokenFields,
         ...(video ? { video, videoByModel } : {}),
         ...(tts ? { tts } : {}),
         ...(image ? { image, imageByModel, imagePreset } : {}),

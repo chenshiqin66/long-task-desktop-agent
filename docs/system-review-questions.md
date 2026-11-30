@@ -33,7 +33,7 @@
   - 线索：[架构与运行机制](architecture.md)「一轮提问怎么走」第 5 步；`packages/core/src/tools/policy.ts`。
 
 - [ ] **7. 一次请求的上下文是怎么装出来的？超预算时先丢什么、保什么？**
-  - 覆盖点：system → 指令与记忆 → 技能目录 → 本轮技能正文 → 任务/批量提醒 → 历史 → 最后一条 → 补齐 → 媒体 → `tools` 的十段顺序；`contextCharLimit` 只是历史预算不是硬上限；摘要存根规则、受保护结果、预算公式（含 −100）；图片/视频「只有最后一条用户消息 inline」。
+  - 覆盖点：system → 指令与记忆 → 技能目录 → 本轮技能正文 → 任务/批量提醒 → 历史 → 最后一条 → 补齐 → 媒体 → `tools` 的十段顺序；`historyTokenLimit` 只是历史预算，`inputTokenLimit` 才是发送前硬上限；四层降级（外置 / 摘要存根 / 最小请求 / 无工具）；`turnTokenLimit` 的 75% 提醒与停止；读取护栏的台账状态和 `read_thrash`；摘要存根规则、受保护结果、预算公式；图片/视频「只有最后一条用户消息 inline」。
   - 线索：[架构与运行机制](architecture.md)「上下文怎么装」；`packages/core/src/context/assemble.ts`、`compress.ts`、`repairToolCalls.ts`。
 
 - [ ] **8. 停止、出错、重启：三条失败路径各自做什么？**

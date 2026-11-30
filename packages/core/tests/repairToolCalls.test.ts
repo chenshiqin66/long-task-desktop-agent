@@ -89,7 +89,7 @@ describe("repairToolCallPairs", () => {
       systemPrompt: "sys",
       history,
       currentUser,
-      contextCharLimit: 50_000,
+      budget: { historyTokenLimit: 50_000, toolResultKeepTokens: 25_000 },
     });
     const roles = messages.map((m) => m.role);
     expect(roles).toEqual(["system", "user", "assistant", "tool", "user"]);

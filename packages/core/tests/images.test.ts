@@ -37,7 +37,7 @@ describe("prompt images", () => {
         baseUrl: "http://localhost",
         model: "test",
         apiKey: "sk-test",
-        ...DEFAULT_AGENT_CONFIG,
+        ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000,
       },
       provider,
     });
@@ -76,7 +76,7 @@ describe("prompt images", () => {
         baseUrl: "http://localhost",
         model: "test",
         apiKey: "sk-test",
-        ...DEFAULT_AGENT_CONFIG,
+        ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000,
       },
       provider,
     });
@@ -183,7 +183,7 @@ describe("prompt images", () => {
         baseUrl: "http://localhost",
         model: "test",
         apiKey: "sk-test",
-        ...DEFAULT_AGENT_CONFIG,
+        ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000,
       },
       provider,
     });

@@ -1,0 +1,97 @@
+import { readTargetKey, type ReadTarget } from "./readTarget.js";
+
+export type RetentionState =
+  | "never"
+  | "full"
+  | "partial"
+  | "summarized"
+  | "offloaded"
+  | "modified";
+
+export interface PathReadStats {
+  fullReads: number;
+  rangeReads: number;
+  rangeChars: number;
+  firstReadStep: number | null;
+}
+
+/**
+ * What the runtime knows about each path this turn: whether its bytes are in
+ * context, and how often it has been read. Reset at the start of every turn.
+ */
+export interface RetentionLedger {
+  key(target: ReadTarget): string;
+  state(key: string): RetentionState;
+  stats(key: string): PathReadStats;
+
+  /** retained=false means the first full result is already too large to keep. */
+  onFullRead(key: string, callId: string, step: number, retained: boolean): void;
+  onRangeRead(key: string, callId: string, chars: number, step: number): void;
+  onElided(key: string): void;
+  onDropped(key: string): void;
+  onOffloaded(key: string): void;
+  onModified(key: string): void;
+  resetTurn(): void;
+}
+
+export function createRetentionLedger(): RetentionLedger {
+  const states = new Map<string, RetentionState>();
+  const stats = new Map<string, PathReadStats>();
+
+  const empty = (): PathReadStats => ({
+    fullReads: 0,
+    rangeReads: 0,
+    rangeChars: 0,
+    firstReadStep: null,
+  });
+  const statOf = (key: string): PathReadStats => {
+    let row = stats.get(key);
+    if (!row) {
+      row = empty();
+      stats.set(key, row);
+    }
+    return row;
+  };
+
+  return {
+    key: readTargetKey,
+    state(key) {
+      return states.get(key) ?? "never";
+    },
+    stats(key) {
+      return { ...statOf(key) };
+    },
+    onFullRead(key, _callId, step, retained) {
+      states.set(key, retained ? "full" : "summarized");
+      const row = statOf(key);
+      row.fullReads += 1;
+      if (row.firstReadStep === null) row.firstReadStep = step;
+    },
+    onRangeRead(key, _callId, chars, step) {
+      const current = states.get(key) ?? "never";
+      if (current === "never" || current === "partial") states.set(key, "partial");
+      const row = statOf(key);
+      row.rangeReads += 1;
+      row.rangeChars += chars;
+      if (row.firstReadStep === null) row.firstReadStep = step;
+    },
+    onElided(key) {
+      states.set(key, "summarized");
+    },
+    onDropped(key) {
+      states.set(key, "never");
+      stats.set(key, empty());
+    },
+    onOffloaded(key) {
+      states.set(key, "offloaded");
+    },
+    onModified(key) {
+      states.set(key, "modified");
+      stats.set(key, empty());
+    },
+    resetTurn() {
+      states.clear();
+      stats.clear();
+    },
+  };
+}

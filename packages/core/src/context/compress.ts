@@ -1,4 +1,7 @@
 import type { Message } from "../types.js";
+import { messageTokenCost } from "./tokenBudget.js";
+import { readTargetFromArguments } from "./readTarget.js";
+import type { RetentionSink } from "./assemble.js";
 
 export function countUserTurns(messages: Message[]): number {
   const ids = new Set<string>();
@@ -8,25 +11,19 @@ export function countUserTurns(messages: Message[]): number {
   return ids.size;
 }
 
-/** Body plus tool-call arguments. Tool results do not repeat arguments here. */
-export function messageWireChars(message: Message): number {
-  let total = message.content.length;
-  for (const call of message.tool_calls ?? []) total += call.function.arguments.length;
-  return total;
-}
-
 /**
- * Drop oldest material until `limit`. Never slice a message body: a chopped
- * file looks like the real file. Protected ids (the latest tool batch) and
- * the earliest real user message stay even when they alone exceed the limit.
+ * Drop oldest material until `limit` tokens. Never slice a message body: a
+ * chopped file looks like the real file. Protected ids (the latest tool batch)
+ * and the earliest real user message stay even when they alone exceed the limit.
  */
-function fitCharLimit(
+function fitTokenLimit(
   messages: Message[],
   limit: number,
   protectIds: ReadonlySet<string>,
+  retention?: RetentionSink,
 ): Message[] {
   let out = messages.slice();
-  const total = () => out.reduce((sum, message) => sum + messageWireChars(message), 0);
+  const total = () => out.reduce((sum, message) => sum + messageTokenCost(message), 0);
   if (total() <= limit) return out;
 
   const firstUserId = out.find(
@@ -44,10 +41,11 @@ function fitCharLimit(
     );
     if (!assistant?.tool_calls?.length) break;
     const callIds = new Set(assistant.tool_calls.map((call) => call.id));
-    const next = out.filter((message) => {
-      if (message.id === assistant.id) return false;
-      return !(message.role === "tool" && message.tool_call_id && callIds.has(message.tool_call_id));
-    });
+    const drop = (message: Message): boolean =>
+      message.id === assistant.id ||
+      (message.role === "tool" && !!message.tool_call_id && callIds.has(message.tool_call_id));
+    reportDropped(out.filter(drop), retention);
+    const next = out.filter((message) => !drop(message));
     if (next.length === out.length) break;
     out = next;
     removedRound = true;
@@ -56,15 +54,33 @@ function fitCharLimit(
   while (total() > limit) {
     const index = out.findIndex((message) => message.id !== firstUserId && !protectIds.has(message.id));
     if (index < 0) break;
-    out.splice(index, 1);
+    const [removed] = out.splice(index, 1);
+    if (removed) reportDropped([removed], retention);
   }
   return out;
 }
 
+function reportDropped(messages: Message[], retention?: RetentionSink): void {
+  if (!retention) return;
+  for (const message of messages) {
+    if (message.role !== "tool" || !message.name || !message.tool_call_id) continue;
+    retention.onDropped(
+      message.name,
+      readTargetFromArguments(message.tool_call_arguments),
+      message.tool_call_id,
+      message.turn_id,
+    );
+  }
+}
+
 export function compressMessages(
   messages: Message[],
-  opts: { contextCharLimit?: number; protectIds?: ReadonlySet<string> } = {},
+  opts: {
+    tokenLimit?: number;
+    protectIds?: ReadonlySet<string>;
+    retention?: RetentionSink;
+  } = {},
 ): Message[] {
-  if (opts.contextCharLimit == null) return messages.slice();
-  return fitCharLimit(messages, opts.contextCharLimit, opts.protectIds ?? new Set());
+  if (opts.tokenLimit == null) return messages.slice();
+  return fitTokenLimit(messages, opts.tokenLimit, opts.protectIds ?? new Set(), opts.retention);
 }

@@ -12,6 +12,14 @@ export interface StoredModel {
   model: string;
   apiKey: string;
   kind: ModelKind;
+  /** Context window for text models. Missing means the model cannot send until configured. */
+  contextWindowTokens?: number;
+  /** Optional output cap. Missing derives from the window when the budget is resolved. */
+  maxOutputTokens?: number;
+  /** Optional soft target. Missing derives from the window. */
+  contextTargetTokens?: number;
+  /** Optional per-turn token cap. Missing derives from the target. */
+  turnTokenLimit?: number;
   /** Present when kind is video. Active tab's options (mirrors videoByModel[model]). */
   video?: VideoModelOptions;
   /** Per MiniMax H3 preset options. Each tab keeps its own parameter set. */
@@ -68,7 +76,6 @@ export interface StoredConfig {
   autoMemory?: boolean;
   bashTimeoutMs?: number;
   maxSteps?: number;
-  contextCharLimit?: number;
   maxToolOutputChars?: number;
   maxReadChars?: number;
   maxSearchResults?: number;

@@ -13,7 +13,7 @@ import { nowIso } from "../src/ids.js";
 import { rmWorkspace } from "./rmWorkspace.js";
 
 function config(): AgentConfig {
-  return { baseUrl: "http://localhost", model: "test", apiKey: "sk-test", ...DEFAULT_AGENT_CONFIG };
+  return { baseUrl: "http://localhost", model: "test", apiKey: "sk-test", ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000 };
 }
 
 async function* textOnly(text: string): AsyncIterable<LlmStreamChunk> {

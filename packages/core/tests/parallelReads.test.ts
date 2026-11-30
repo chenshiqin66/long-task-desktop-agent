@@ -11,7 +11,7 @@ import { isParallelReadCall } from "../src/tools/policy.js";
 import { rmWorkspace } from "./rmWorkspace.js";
 
 function config(): AgentConfig {
-  return { baseUrl: "http://localhost", model: "test", apiKey: "sk-test", ...DEFAULT_AGENT_CONFIG };
+  return { baseUrl: "http://localhost", model: "test", apiKey: "sk-test", ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000 };
 }
 
 async function* chunks(parts: LlmStreamChunk[]): AsyncIterable<LlmStreamChunk> {

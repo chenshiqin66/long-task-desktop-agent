@@ -5418,6 +5418,9 @@ function recordLivePrompt(
 
 function runStatusText(reason: string): string {
   if (reason === "max_steps") return "已达步数上限，可继续或改指令";
+  if (reason === "turn_token_limit") return "已停止（轮 token 上限）";
+  if (reason === "context_limit_exceeded") return "上下文超出上限";
+  if (reason === "read_thrash") return "已停止（重复读取）";
   if (reason === "cancelled") return "已停止";
   if (reason === "error") return "出错";
   return "完成";

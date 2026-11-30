@@ -19,7 +19,7 @@ const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 function config(over: Partial<AgentConfig> = {}): AgentConfig {
-  return { baseUrl: "http://localhost", model: "test", apiKey: "sk-test", ...DEFAULT_AGENT_CONFIG, ...over };
+  return { baseUrl: "http://localhost", model: "test", apiKey: "sk-test", ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000, ...over };
 }
 
 function textProvider(text: string, seen: LlmChatRequest[]): LlmProvider {
@@ -310,6 +310,64 @@ describe("ExplainRuntime", () => {
     expect(Array.isArray(user?.content)).toBe(true);
     if (!Array.isArray(user?.content)) return;
     expect(user.content.some((part) => part.type === "video_url")).toBe(true);
+  });
+
+  it("stops its own turn at the turn token limit without running tools", async () => {
+    const sessions = new SessionStore(workspace);
+    const meta = await sessions.createSession();
+    const seen: LlmChatRequest[] = [];
+    const provider: LlmProvider = {
+      chatStream(req) {
+        seen.push(req);
+        return (async function* () {
+          yield {
+            type: "tool_call_delta" as const,
+            tool_call: {
+              id: "c1",
+              type: "function" as const,
+              function: { name: "web_search", arguments: JSON.stringify({ query: "x" }) },
+            },
+          };
+          yield { type: "usage" as const, usage: { prompt_tokens: 60_000, completion_tokens: 5_000 } };
+        })();
+      },
+    };
+    const rt = new ExplainRuntime({
+      workspacePath: workspace,
+      config: config({ turnTokenLimit: 64_000 }),
+      provider,
+    });
+    const done: string[] = [];
+    const toolResults: string[] = [];
+    rt.onEvent((event) => {
+      if (event.type === "done") done.push(event.reason);
+      if (event.type === "tool_result") toolResults.push(event.content);
+    });
+    await rt.submit(meta.session_id, "解释一下");
+    expect(seen).toHaveLength(1);
+    expect(done).toContain("turn_token_limit");
+    expect(toolResults.join("\n")).toContain("turn token limit");
+  });
+
+  it("refuses to send when the explain model has no context window", async () => {
+    const sessions = new SessionStore(workspace);
+    const meta = await sessions.createSession();
+    const seen: LlmChatRequest[] = [];
+    const rt = new ExplainRuntime({
+      workspacePath: workspace,
+      config: config({ contextWindowTokens: undefined }),
+      provider: textProvider("不该出现", seen),
+    });
+    const errors: string[] = [];
+    const done: string[] = [];
+    rt.onEvent((event) => {
+      if (event.type === "error") errors.push(event.code);
+      if (event.type === "done") done.push(event.reason);
+    });
+    await rt.submit(meta.session_id, "解释一下");
+    expect(seen).toEqual([]);
+    expect(errors).toContain("window_missing");
+    expect(done).toContain("error");
   });
 
 });

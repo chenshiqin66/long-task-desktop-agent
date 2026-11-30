@@ -199,6 +199,84 @@ describe("OpenAICompatibleProvider", () => {
     expect(texts).toEqual(["ok"]);
   });
 
+  it("sends max_tokens when the request provides one", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(`data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n`, {
+        status: 200,
+      });
+    };
+    const p = new OpenAICompatibleProvider({ baseUrl: "https://example.com/v1", apiKey: "sk", fetchImpl });
+    for await (const _ of p.chatStream({
+      messages: [{ role: "user", content: "x" }],
+      tools: [],
+      model: "m",
+      maxTokens: 6_400,
+    })) {
+      /* drain */
+    }
+    expect(bodies[0]?.max_tokens).toBe(6_400);
+  });
+
+  it("retries without max_tokens when the gateway rejects that field and warns", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      bodies.push(body);
+      if (body.max_tokens) {
+        return new Response("unknown field max_tokens", { status: 400 });
+      }
+      return new Response(`data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n`, {
+        status: 200,
+      });
+    };
+    const p = new OpenAICompatibleProvider({ baseUrl: "https://example.com/v1", apiKey: "sk", fetchImpl });
+    const warnings: string[] = [];
+    const texts: string[] = [];
+    for await (const chunk of p.chatStream({
+      messages: [{ role: "user", content: "x" }],
+      tools: [],
+      model: "m",
+      maxTokens: 6_400,
+    })) {
+      if (chunk.type === "warning" && chunk.warning) warnings.push(chunk.warning);
+      if (chunk.type === "text" && chunk.text) texts.push(chunk.text);
+    }
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]?.max_tokens).toBeUndefined();
+    expect(bodies[1]?.stream_options).toEqual({ include_usage: true });
+    expect(warnings).toHaveLength(1);
+    expect(texts).toEqual(["ok"]);
+  });
+
+  it("allows at most two shape fallbacks", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      bodies.push(body);
+      if (body.max_tokens) return new Response("unknown field max_tokens", { status: 400 });
+      if (body.stream_options) return new Response("unknown field stream_options", { status: 400 });
+      return new Response(`data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n`, {
+        status: 200,
+      });
+    };
+    const p = new OpenAICompatibleProvider({ baseUrl: "https://example.com/v1", apiKey: "sk", fetchImpl });
+    const warnings: string[] = [];
+    for await (const chunk of p.chatStream({
+      messages: [{ role: "user", content: "x" }],
+      tools: [],
+      model: "m",
+      maxTokens: 6_400,
+    })) {
+      if (chunk.type === "warning" && chunk.warning) warnings.push(chunk.warning);
+    }
+    expect(bodies).toHaveLength(3);
+    expect(bodies[2]?.max_tokens).toBeUndefined();
+    expect(bodies[2]?.stream_options).toBeUndefined();
+    expect(warnings).toHaveLength(2);
+  });
+
   it("posts generateImage to images/generations without tools and returns b64_json", async () => {
     const seen: { url?: string; body?: unknown } = {};
     const fetchImpl: typeof fetch = async (input, init) => {

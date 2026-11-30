@@ -15,7 +15,7 @@ const cfg: AgentConfig = {
   baseUrl: "http://localhost",
   model: "test",
   apiKey: "sk",
-  ...DEFAULT_AGENT_CONFIG,
+  ...DEFAULT_AGENT_CONFIG, contextWindowTokens: 128_000,
 };
 
 /** Every assistant tool_calls id has a following tool message with matching tool_call_id. */
