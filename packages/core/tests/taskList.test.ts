@@ -453,4 +453,101 @@ describe("task list", () => {
     await rt.submit(meta.session_id, "continue");
     expect(reminded).toBe(true);
   });
+
+  it("lets the same owner claim an in_progress task again", async () => {
+    await store.create({ subject: "Deploy", description: "Run the install." });
+    const first = await store.claim("1", "main");
+    expect(first.ok && first.value).toMatchObject({ status: "in_progress", owner: "main" });
+    const again = await store.claim("1", "main");
+    expect(again.ok && again.value).toMatchObject({ status: "in_progress", owner: "main" });
+    const other = await store.claim("1", "subagent_x");
+    expect(other.ok).toBe(false);
+    if (!other.ok) expect(other.error).toMatch(/in_progress, owned by main/);
+  });
+
+  it("claims the open task as main when the parent starts work without claim_task", async () => {
+    let calls = 0;
+    const provider: LlmProvider = {
+      chatStream(req: LlmChatRequest) {
+        calls += 1;
+        if (calls === 1) {
+          return chunks([
+            {
+              type: "tool_call_delta",
+              tool_call: {
+                id: "w1",
+                type: "function",
+                function: {
+                  name: "write_file",
+                  arguments: JSON.stringify({
+                    path: "deploy-log.txt",
+                    content: "starting deploy",
+                  }),
+                },
+              },
+            },
+          ]);
+        }
+        return chunks([{ type: "text", text: "deploy started" }]);
+      },
+    };
+    const rt = new AgentRuntime({ workspacePath: workspace, config: config(), provider });
+    const events: RuntimeEvent[] = [];
+    const meta = await rt.createSession("deploy");
+    const tasks = TaskStore.forSession(workspace, meta.session_id);
+    await tasks.create({ subject: "Research deploy", description: "Read the docs." });
+    await tasks.create({
+      subject: "Run deploy",
+      description: "Start the service.",
+      blockedBy: ["1"],
+    });
+    await tasks.claim("1", "main");
+    await tasks.complete("1", "main");
+    rt.onEvent((event) => events.push(event));
+    await rt.submit(meta.session_id, "do the deploy");
+    const running = await tasks.get("2");
+    expect(running.ok && running.value).toMatchObject({ status: "in_progress", owner: "main" });
+    expect(events.some((event) => event.type === "tasks_changed")).toBe(true);
+    const changeIndex = events.findIndex((event) => event.type === "tasks_changed");
+    const resultIndex = events.findIndex(
+      (event) => event.type === "tool_result" && event.tool_call_id === "w1",
+    );
+    expect(changeIndex).toBeGreaterThanOrEqual(0);
+    expect(resultIndex).toBeGreaterThan(changeIndex);
+    const explicit = await tasks.claim("2", "main");
+    expect(explicit.ok).toBe(true);
+  });
+
+  it("does not auto-claim when the parent only reads", async () => {
+    const provider: LlmProvider = {
+      chatStream(req: LlmChatRequest) {
+        const answered = req.messages.some((message) => message.role === "tool");
+        if (answered) return chunks([{ type: "text", text: "looked" }]);
+        return chunks([
+          {
+            type: "tool_call_delta",
+            tool_call: {
+              id: "r1",
+              type: "function",
+              function: {
+                name: "list_dir",
+                arguments: JSON.stringify({ path: "." }),
+              },
+            },
+          },
+        ]);
+      },
+    };
+    const rt = new AgentRuntime({ workspacePath: workspace, config: config(), provider });
+    const events: RuntimeEvent[] = [];
+    rt.onEvent((event) => events.push(event));
+    const meta = await rt.createSession("look");
+    const tasks = TaskStore.forSession(workspace, meta.session_id);
+    await tasks.create({ subject: "Run deploy", description: "Start the service." });
+    await rt.submit(meta.session_id, "look around");
+    const still = await tasks.get("1");
+    expect(still.ok && still.value).toMatchObject({ status: "pending" });
+    expect(still.ok && still.value && still.value.owner).toBeUndefined();
+    expect(events.some((event) => event.type === "tasks_changed")).toBe(false);
+  });
 });

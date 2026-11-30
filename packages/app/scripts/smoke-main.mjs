@@ -31,6 +31,8 @@ const scripts = [
   ["test-browser-tabs-store.mjs"],
   ["test-workbench-page.mjs"],
   ["test-composer-collapse.mjs"],
+  ["test-task-panel-close.mjs"],
+  ["test-task-panel-status.mjs"],
   ["test-composer-kind-tabs.mjs"],
   ["test-message-collapse.mjs"],
   ["test-assistant-avatar.mjs"],

@@ -30,6 +30,12 @@ import {
   type StreamPaintEnv,
 } from "./streamPaint.js";
 import { EMPTY_TASK_PANEL, renderTaskPanel, type TaskPanelView } from "./taskPanelView.js";
+import {
+  isTaskPanelCloseTarget,
+  taskPanelAfterLoad,
+  taskPanelCloseAppliesAt,
+  taskPanelOnToggleOpen,
+} from "./taskPanelEvents.js";
 import { attachSkillLibrary, attachSkillMenu, onSkillMenuKey } from "./skills.js";
 import { attachMcpLibrary } from "./mcp.js";
 import { attachModelsLibrary, composerKindOf, parseComposerKind } from "./models.js";
@@ -2355,11 +2361,7 @@ async function refreshTasks(): Promise<void> {
     if (token !== taskLoad || sessionId !== currentSessionId) return;
     taskPanel = next;
     if (!next.rows.length && !next.unreadable.length) taskPanelOpen = false;
-    if (taskPanelOpen) {
-    // Reload from disk so a completion that arrived while the panel was closed is visible.
-    paintTaskPanel();
-    void refreshTasks();
-  }
+    if (taskPanelAfterLoad(taskPanelOpen) === "paint") paintTaskPanel();
     syncTaskChrome();
   } catch (err) {
     if (token !== taskLoad) return;
@@ -4846,10 +4848,49 @@ function requestStop(): void {
   })();
 }
 
+function closeTaskPanelFromUser(): void {
+  taskPanelOpen = false;
+  syncTaskChrome();
+  // Keep the composer open after the list closes; do not treat the close
+  // press as "clicked outside".
+  inputEl.focus();
+  composerCollapse?.refresh();
+}
+
+function suppressFollowingClick(): void {
+  const suppress = (clickEv: Event): void => {
+    clickEv.preventDefault();
+    clickEv.stopPropagation();
+    clickEv.stopImmediatePropagation();
+    cleanup();
+  };
+  let done = false;
+  const cleanup = (): void => {
+    if (done) return;
+    done = true;
+    document.removeEventListener("click", suppress, true);
+    document.removeEventListener("pointerup", arm, true);
+    document.removeEventListener("pointercancel", arm, true);
+    window.clearTimeout(safety);
+  };
+  const arm = (): void => {
+    window.setTimeout(cleanup, 0);
+  };
+  document.addEventListener("click", suppress, true);
+  document.addEventListener("pointerup", arm, true);
+  document.addEventListener("pointercancel", arm, true);
+  const safety = window.setTimeout(cleanup, 80);
+}
+
 function toggleTaskPanel(): void {
   if (btnTasks.hidden) return;
   taskPanelOpen = !taskPanelOpen;
-  if (taskPanelOpen) paintTaskPanel();
+  if (taskPanelOpen) {
+    // Reload from disk so a completion that arrived while the panel was closed is visible.
+    const action = taskPanelOnToggleOpen();
+    if (action.paint) paintTaskPanel();
+    if (action.reload) void refreshTasks();
+  }
   syncTaskChrome();
 }
 
@@ -4877,6 +4918,13 @@ btnTasks.onclick = () => {
   toggleTaskPanel();
 };
 
+taskPanelEl.addEventListener("pointerdown", (ev) => {
+  if (!taskPanelCloseAppliesAt("pointerdown", { button: ev.button })) return;
+  if (!isTaskPanelCloseTarget(ev.target)) return;
+  ev.preventDefault();
+  closeTaskPanelFromUser();
+  suppressFollowingClick();
+});
 taskPanelEl.addEventListener("click", (ev) => {
   const target = ev.target;
   if (!(target instanceof Element)) return;
@@ -4887,14 +4935,9 @@ taskPanelEl.addEventListener("click", (ev) => {
     ev.preventDefault();
     return;
   }
-  if (!target.closest(".task-panel-close")) return;
+  if (!taskPanelCloseAppliesAt("click") || !isTaskPanelCloseTarget(target)) return;
   ev.preventDefault();
-  taskPanelOpen = false;
-  syncTaskChrome();
-  // Keep the composer open after the list closes; do not treat the close
-  // click as "clicked outside".
-  inputEl.focus();
-  composerCollapse?.refresh();
+  closeTaskPanelFromUser();
 });
 
 btnSend.onclick = () => {
@@ -5886,7 +5929,7 @@ window.agent.onEvent((e) => {
   drawing = run;
   try {
     if (
-      (e.type === "tool_result" || e.type === "task_notification" || e.type === "done") &&
+      (e.type === "tool_result" || e.type === "task_notification" || e.type === "tasks_changed" || e.type === "done") &&
       onScreen
     ) {
       void refreshTasks();
@@ -6062,6 +6105,12 @@ composerCollapse = attachComposerCollapse({
     pendingAudios.length > 0,
   held: () => Boolean(pageRun()?.pendingAsk) || inputEl.disabled || composerEl.classList.contains("is-locked"),
   taskPanelOpen: () => taskPanelOpen && !taskPanelEl.hidden,
+  permissionCardOpen: () =>
+    Boolean(
+      pageRun()?.prompt?.kind === "permission" &&
+        !permissionDock.hidden &&
+        permissionDock.childElementCount > 0,
+    ),
   onRefresh: () => syncThinkingHint(),
 });
 document.addEventListener(

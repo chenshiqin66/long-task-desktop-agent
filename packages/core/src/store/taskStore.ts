@@ -168,6 +168,9 @@ export class TaskStore {
       if (bad) return bad;
       const task = all.get(parsed);
       if (!task) return { ok: false, error: `No task #${parsed}` };
+      if (task.status === "in_progress" && task.owner === who.owner) {
+        return { ok: true, value: task };
+      }
       if (task.status !== "pending") {
         const owned = task.owner ? `, owned by ${task.owner}` : "";
         return { ok: false, error: `Task #${parsed} is ${task.status}${owned}` };

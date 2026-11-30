@@ -156,6 +156,8 @@ export type RuntimeEvent =
   | { type: "inbox_wake"; turn_id: string; session_id: string }
   /** A task-notification user message was just appended. */
   | { type: "task_notification"; turn_id: string; content: string }
+  /** The session task list changed, including a runtime auto-claim before a work tool runs. */
+  | { type: "tasks_changed"; turn_id: string }
   /** A message typed during a continuation was appended. The bubble is already on screen. */
   | { type: "held_user"; turn_id: string; session_id: string }
   | { type: "generated_images"; turn_id: string; message_id: string; images: ImageAttachment[] }

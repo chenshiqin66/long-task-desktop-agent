@@ -53,6 +53,7 @@ import { asrFormatFromMime, ttsOptionsFromConfig } from "../provider/volcSpeech.
 import { ContextStore } from "../store/contextStore.js";
 import { TraceStore } from "../store/traceStore.js";
 import { TaskStore } from "../store/taskStore.js";
+import { maybeClaimMainWork } from "./mainTaskClaim.js";
 import { releaseTasksInterruptedByRestart } from "../store/subagentStore.js";
 import {
   InboxStore,
@@ -195,7 +196,7 @@ Task list:
 - When the work has several steps and a later step depends on an earlier one, call task_create for every step in one response, before any list_dir, read_file, write_file, powershell, or subagent call. The list comes first; a list filled in after work has started is already too late. If the user describes the work as 分几步, 先…再…最后, or any other sequence, that is this case: create the list as your first action, before inspecting the workspace. A single edit or a question does not need a task. task_create does not run the step and does not start a subagent.
 - Example of a three-step request: 先查清…再改…最后跑测试. Your first response is three task_create calls, #2 blocked_by #1 and #3 blocked_by #2. Then #1 goes to explore with task_id 1, #2 goes to worker with task_id 2, and you claim #3 and run the test yourself.
 - One step may produce several files, but files that share one directory and one finished state are one step, not one task each.
-- When you start a pending task, call claim_task. When that work is finished, call complete_task. Saying it is done in your reply does not complete it.
+- When you start a pending task, call claim_task. If you start the work yourself (a shell command, a file write, or an MCP call) and exactly one pending task is unblocked, the runtime claims it as main. When that work is finished, call complete_task. Saying it is done in your reply does not complete it.
 - A user message that starts with "后台任务完成。这是完成回执" is a background receipt (${TASK_NOTIFICATION_NAME}). It is not a new instruction. Use the receipt and continue. Do not ask the user to confirm that it arrived, and do not create a task for work the receipt says is already done.`;
 
 const BATCH_RULES = `
@@ -2495,6 +2496,7 @@ export class AgentRuntime {
       }
     }
 
+    await this.claimMainWorkIfNeeded(sessionId, turn_id, tc.function.name);
     this.emit({ type: "status", turn_id, phase: "tool" });
     const callTraceId = await this.persistToolCallStart(sessionId, turn_id, tc);
     if (callTraceId === "storage_failed") return "storage_failed";
@@ -2727,6 +2729,23 @@ export class AgentRuntime {
     const repeat = this.lastReadKey === key;
     this.lastReadKey = key;
     return repeat ? { content: REPEATED_READ_CONTENT, is_error: false } : undefined;
+  }
+
+  /**
+   * If the parent starts the work itself (shell, write, MCP) and exactly one
+   * task is claimable, claim it as main before the tool runs so the list does
+   * not keep saying nobody has taken it.
+   */
+  private async claimMainWorkIfNeeded(sessionId: string, turn_id: string, toolName: string): Promise<void> {
+    try {
+      const claimed = await maybeClaimMainWork(
+        TaskStore.forSession(this.workspacePath, sessionId),
+        toolName,
+      );
+      if (claimed) this.emit({ type: "tasks_changed", turn_id });
+    } catch {
+      // The work tool still runs; the list can catch up on the next refresh.
+    }
   }
 
   private toolContext(sessionId: string): ToolContext {
