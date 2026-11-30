@@ -464,11 +464,11 @@
           <label class="field">输出上限 max_tokens（可留空）
             <input id="model-max-output" type="number" min="256" step="1" placeholder="留空 = 窗口 × 5%，最多 32000" />
           </label>
-          <label class="field">软目标 contextTargetTokens（可留空）
-            <input id="model-context-target" type="number" min="1" step="1" placeholder="留空 = 窗口 × 25%，最多 250000" />
+          <label class="field">压缩后目标 contextTargetTokens（可留空）
+            <input id="model-context-target" type="number" min="1" step="1" placeholder="留空 = 窗口 × 30%" />
           </label>
           <label class="field">轮上限 turnTokenLimit（可留空）
-            <input id="model-turn-limit" type="number" min="1" step="1" placeholder="留空 = 软目标 × 4" />
+            <input id="model-turn-limit" type="number" min="1" step="1" placeholder="留空 = 窗口 × 4" />
           </label>
           <p class="models-intro">上下文窗口是生文模型的必填项；没有窗口的模型不会发送请求。其余三项留空时按窗口派生。</p>
         </div>

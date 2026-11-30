@@ -745,7 +745,7 @@ export function attachModelsLibrary(
     if (maxOutput != null && maxOutput >= window) {
       throw new Error("输出上限必须小于上下文窗口");
     }
-    const target = optional(contextTargetInput, "软目标", 1);
+    const target = optional(contextTargetInput, "压缩后目标", 1);
     const turnLimit = optional(turnLimitInput, "轮上限", 1);
     return {
       contextWindowTokens: window,
