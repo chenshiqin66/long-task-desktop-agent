@@ -1,4 +1,5 @@
 import type { MemoryStore } from "../memory/store.js";
+import type { PathPolicy } from "../pathPolicy.js";
 
 export interface ToolResult {
   content: string;
@@ -13,6 +14,8 @@ export interface ToolDefinition {
 
 export interface ToolContext {
   workspacePath: string;
+  pathPolicy?: PathPolicy;
+  additionalRoots?: readonly string[];
   signal?: AbortSignal;
   bashTimeoutMs: number;
   maxToolOutputChars: number;
