@@ -94,7 +94,6 @@ describe("resolveTokenLimits", () => {
     expect(result.limits.postCompactHistoryLimit).toBe(299_900);
     expect(result.limits.toolResultKeepTokens).toBe(149_950);
     expect(result.limits.turnTokenLimit).toBe(4_000_000);
-    expect(result.limits.offloadTriggerTokens).toBe(642_600);
   });
 
   it("derives the 128k defaults", () => {

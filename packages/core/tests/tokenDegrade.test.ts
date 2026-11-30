@@ -7,6 +7,7 @@ import { runFourLayerDegradation, type DegradeInput } from "../src/context/degra
 import { overflowDir } from "../src/context/offload.js";
 import {
   estimateJsonTokens,
+  estimateRequestTokens,
   estimateTextTokens,
   messageTokenCost,
   resolveTokenLimits,
@@ -92,6 +93,42 @@ async function inputFor(
     limits: resolution.limits,
     calibrationFactor: 1,
   };
+}
+
+
+const BIG_HISTORY_MODEL = { contextWindowTokens: 128_000, maxOutputTokens: 8_000 };
+
+/** Build history whose request estimate is about `ratio` of inputTokenLimit for BIG_HISTORY_MODEL. */
+function bigHistoryAt(ratio: number): Message[] {
+  const current = raw("u_now", "user", "now");
+  const resolved = resolveTokenLimits({
+    model: BIG_HISTORY_MODEL,
+    fixed: {
+      systemTokens: estimateTextTokens("SYSTEM"),
+      toolSchemaTokens: 0,
+      mediaTokenEstimate: 0,
+      currentMessageTokens: messageTokenCost(current),
+    },
+    mode: "normal",
+  });
+  if (!resolved.ok) throw new Error(resolved.message);
+  const target = Math.floor(resolved.limits.inputTokenLimit * ratio);
+  const chunk = "x".repeat(2_000);
+  const history: Message[] = [];
+  const estimateOf = (): number =>
+    estimateRequestTokens({
+      messages: toPrepared([...history, current]),
+      toolsWire: [],
+      media: { images: 0, videos: 0 },
+      calibrationFactor: 1,
+    }).requestTokenEstimate;
+  let i = 0;
+  while (estimateOf() < target) {
+    i += 1;
+    history.push(raw(`u${i}`, "user", chunk));
+    history.push(raw(`a${i}`, "assistant", chunk));
+  }
+  return [...history, current];
 }
 
 function toolDef(
@@ -257,5 +294,19 @@ describe("four-layer degradation", () => {
     expect(result.kind).toBe("send");
     expect(events).toContain("offloaded:old.ts");
     expect(events.some((event) => event.startsWith("forced:f"))).toBe(true);
+  });
+
+  it("70-90% 不触发 offload，只返回 normal", async () => {
+    const input = await inputFor(bigHistoryAt(0.8), [], { contextWindowTokens: 128_000, maxOutputTokens: 8_000 });
+    const out = await runFourLayerDegradation(input);
+    expect(out.kind).toBe("send");
+    if (out.kind === "send") expect(out.level).toBe("normal");
+  });
+
+  it("超过压缩线才进入 offload", async () => {
+    const input = await inputFor(bigHistoryAt(0.95), [], { contextWindowTokens: 128_000, maxOutputTokens: 8_000 });
+    const out = await runFourLayerDegradation(input);
+    expect(out.kind).toBe("send");
+    if (out.kind === "send") expect(["offload", "content", "minimal", "no-tools"]).toContain(out.level);
   });
 });

@@ -72,7 +72,6 @@ function makeLimits(opts: {
     postCompactHistoryLimit: post,
     toolResultKeepTokens: Math.max(1, Math.floor(post / 2)),
     turnTokenLimit: 10_000,
-    offloadTriggerTokens: opts.microCompactTriggerTokens,
     contextTargetTokens: post,
     historyTokenLimit: post,
   };

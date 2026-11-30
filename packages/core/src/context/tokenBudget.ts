@@ -18,7 +18,6 @@ export const POST_COMPACT_TARGET_RATIO = 0.3;
 export const TURN_LIMIT_MULTIPLIER = 4;
 export const TURN_WARN_RATIO = 0.75;
 export const TOOL_RESULT_KEEP_RATIO = 0.5;
-export const OFFLOAD_TRIGGER_RATIO = 0.7;
 export const HISTORY_TOKEN_MARGIN = 100;
 export const MINIMAL_OUTPUT_TOKENS = 4_000;
 export const IMAGE_TOKEN_ESTIMATE = 2_000;
@@ -47,7 +46,6 @@ export interface TokenLimits {
   postCompactHistoryLimit: number;
   toolResultKeepTokens: number;
   turnTokenLimit: number;
-  offloadTriggerTokens: number;
   /** Same value as postCompactTargetTokens; kept for existing callers. */
   contextTargetTokens: number;
   /** Same value as postCompactHistoryLimit; kept for existing callers. */
@@ -313,7 +311,6 @@ export function resolveTokenLimits(input: {
       postCompactHistoryLimit,
       toolResultKeepTokens,
       turnTokenLimit,
-      offloadTriggerTokens: Math.floor(inputTokenLimit * OFFLOAD_TRIGGER_RATIO),
       contextTargetTokens: postCompactTargetTokens,
       historyTokenLimit: postCompactHistoryLimit,
     },

@@ -107,7 +107,7 @@ export async function runFourLayerDegradation(input: DegradeInput): Promise<Degr
     limits,
   });
 
-  if (breakdown.requestTokenEstimate <= limits.offloadTriggerTokens) return send("normal");
+  if (breakdown.requestTokenEstimate <= limits.compactTriggerTokens) return send("normal");
 
   // Layer 1: move older history out of the request and point at the manifest.
   const manifestPath = relativePath(
