@@ -53,6 +53,7 @@ class FakeProvider implements LlmProvider {
   constructor(
     private readonly failSummary = false,
     private readonly toolThenText = false,
+    private readonly toolMainCalls = 0,
   ) {}
 
   chatStream(req: LlmChatRequest): AsyncIterable<LlmStreamChunk> {
@@ -62,8 +63,9 @@ class FakeProvider implements LlmProvider {
       return textOnly("summary");
     }
     this.mainCalls += 1;
-    if (this.toolThenText && this.mainCalls === 1) {
-      return toolCallThenEnd("c_stub", "nope", {});
+    const toolLimit = this.toolMainCalls > 0 ? this.toolMainCalls : this.toolThenText ? 1 : 0;
+    if (this.mainCalls <= toolLimit) {
+      return toolCallThenEnd(`c_stub_${this.mainCalls}`, "nope", {});
     }
     return textOnly("hello");
   }
@@ -179,5 +181,33 @@ describe("runtime context lifecycle", () => {
     expect(warnings).toHaveLength(1);
     expect(warnings[0]?.message).toContain("上下文");
     expect(provider.requests.filter((req) => !isSummaryRequest(req)).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("连续回填触发 compact_thrash 警告，主请求仍发送", async () => {
+    const provider = new FakeProvider(false, false, 2);
+    const store = new SessionStore(workspace);
+    const rt = new AgentRuntime({
+      workspacePath: workspace,
+      config: config(),
+      provider,
+      store,
+      systemPrompt: "You are a test agent.",
+      tools: new ToolHost([]),
+      skillsRoot: join(workspace, "skills"),
+      calibration: { factorFor: () => 1, update: async () => {} },
+    });
+    const events: RuntimeEvent[] = [];
+    rt.onEvent((event: RuntimeEvent) => {
+      events.push(event);
+    });
+    const meta = await rt.createSession("lifecycle");
+    await seedBigHistory(store, meta.session_id);
+    await rt.submit(meta.session_id, "go");
+    const warnings = events.filter((e) => e.type === "context_warning" && e.code === "compact_thrash");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toContain("上下文反复回填，已改用确定性裁剪");
+    expect(events.some((e) => e.type === "done" && e.reason === "compact_thrash")).toBe(false);
+    expect(events.filter((e) => e.type === "done").at(-1)?.reason).not.toBe("error");
+    expect(provider.requests.filter((req) => !isSummaryRequest(req)).length).toBeGreaterThanOrEqual(3);
   });
 });

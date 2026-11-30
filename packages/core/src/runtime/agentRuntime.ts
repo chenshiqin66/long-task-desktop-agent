@@ -351,6 +351,8 @@ export class AgentRuntime {
   private compactAttempts = 0;
   /** Context warning already emitted this model loop. */
   private contextWarned = false;
+  /** Thrash warning already emitted this model loop. */
+  private compactThrashWarned = false;
   /** Prompt + completion tokens charged to the current runModelLoop turn. */
   private turnTokensUsed = 0;
   private turnLimitWarned = false;
@@ -1453,6 +1455,7 @@ export class AgentRuntime {
     this.turnLimitWarned = false;
     this.compactAttempts = 0;
     this.contextWarned = false;
+    this.compactThrashWarned = false;
     this.currentReadTurnId = turn_id;
     this.readGuard.resetTurn();
     this.readThrash.resetTurn();
@@ -1514,6 +1517,17 @@ export class AgentRuntime {
             turn_id,
             code: "context_high",
             message: `上下文已超过警告线（${preparedContext.preTokens}/${limits.compactWarnTokens} tokens），接近压缩触发点。`,
+            used_tokens: preparedContext.preTokens,
+            warn_tokens: limits.compactWarnTokens,
+          });
+        }
+        if (preparedContext.traceReason === "compact_thrash" && !this.compactThrashWarned) {
+          this.compactThrashWarned = true;
+          this.emit({
+            type: "context_warning",
+            turn_id,
+            code: "compact_thrash",
+            message: "上下文反复回填，已改用确定性裁剪",
             used_tokens: preparedContext.preTokens,
             warn_tokens: limits.compactWarnTokens,
           });
