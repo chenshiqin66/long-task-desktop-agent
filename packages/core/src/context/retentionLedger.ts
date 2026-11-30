@@ -12,6 +12,7 @@ export interface PathReadStats {
   fullReads: number;
   rangeReads: number;
   rangeChars: number;
+  rangeTokens: number;
   firstReadStep: number | null;
 }
 
@@ -26,7 +27,7 @@ export interface RetentionLedger {
 
   /** retained=false means the first full result is already too large to keep. */
   onFullRead(key: string, callId: string, step: number, retained: boolean): void;
-  onRangeRead(key: string, callId: string, chars: number, step: number): void;
+  onRangeRead(key: string, callId: string, tokens: number, step: number, chars?: number): void;
   onElided(key: string): void;
   onDropped(key: string): void;
   onOffloaded(key: string): void;
@@ -42,6 +43,7 @@ export function createRetentionLedger(): RetentionLedger {
     fullReads: 0,
     rangeReads: 0,
     rangeChars: 0,
+    rangeTokens: 0,
     firstReadStep: null,
   });
   const statOf = (key: string): PathReadStats => {
@@ -67,11 +69,12 @@ export function createRetentionLedger(): RetentionLedger {
       row.fullReads += 1;
       if (row.firstReadStep === null) row.firstReadStep = step;
     },
-    onRangeRead(key, _callId, chars, step) {
+    onRangeRead(key, _callId, tokens, step, chars = 0) {
       const current = states.get(key) ?? "never";
       if (current === "never" || current === "partial") states.set(key, "partial");
       const row = statOf(key);
       row.rangeReads += 1;
+      row.rangeTokens += tokens;
       row.rangeChars += chars;
       if (row.firstReadStep === null) row.firstReadStep = step;
     },

@@ -7,7 +7,7 @@ import {
 
 export const MAX_FULL_READS_PER_PATH_PER_TURN = 2;
 export const MAX_RANGE_READS_PER_PATH_PER_TURN = 4;
-export const MAX_RANGE_READ_CHARS_PER_PATH_PER_TURN = 40_000;
+export const MAX_RANGE_READ_TOKENS_PER_PATH_PER_TURN = 50_000;
 
 export type ReadGuardReason =
   | "summarized"
@@ -54,7 +54,7 @@ export interface ReadGuard {
 const GONE_NOTE =
   "这个路径的正文已不在上下文里。再读一次也不会留住。\n请派 explore/worker，或只读小区间并把结论写进笔记。";
 const RANGE_NOTE =
-  "这个路径的区间读取次数/字符数已到本轮上限。\n请派 explore/worker，或把已读内容写成笔记后再继续。";
+  "这个路径的区间读取次数/token 数已到本轮上限。\n请派 explore/worker，或把已读内容写成笔记后再继续。";
 
 export function createReadGuard(opts: { ledger?: RetentionLedger } = {}): ReadGuard {
   const ledger = opts.ledger ?? createRetentionLedger();
@@ -91,7 +91,7 @@ export function createReadGuard(opts: { ledger?: RetentionLedger } = {}): ReadGu
       if (
         !input.fullRead &&
         (stats.rangeReads >= MAX_RANGE_READS_PER_PATH_PER_TURN ||
-          stats.rangeChars >= MAX_RANGE_READ_CHARS_PER_PATH_PER_TURN)
+          stats.rangeTokens >= MAX_RANGE_READ_TOKENS_PER_PATH_PER_TURN)
       ) {
         return {
           allow: false,
@@ -114,7 +114,7 @@ export function createReadGuard(opts: { ledger?: RetentionLedger } = {}): ReadGu
           ? {}
           : { note: "这次全文只在本次响应里可见；后续请派 explore。" };
       }
-      ledger.onRangeRead(input.key, input.callId, input.chars, input.step);
+      ledger.onRangeRead(input.key, input.callId, input.estimatedTokens, input.step, input.chars);
       return {};
     },
     onProgress(key) {
