@@ -88,10 +88,12 @@ describe("resolveTokenLimits", () => {
     if (!result.ok) return;
     expect(result.limits.maxOutputTokens).toBe(32_000);
     expect(result.limits.inputTokenLimit).toBe(918_000);
-    expect(result.limits.contextTargetTokens).toBe(250_000);
-    expect(result.limits.historyTokenLimit).toBe(249_900);
-    expect(result.limits.toolResultKeepTokens).toBe(124_950);
-    expect(result.limits.turnTokenLimit).toBe(1_000_000);
+    expect(result.limits.postCompactTargetTokens).toBe(300_000);
+    expect(result.limits.compactTriggerTokens).toBe(826_200);
+    expect(result.limits.normalHistoryLimit).toBe(826_100);
+    expect(result.limits.postCompactHistoryLimit).toBe(299_900);
+    expect(result.limits.toolResultKeepTokens).toBe(149_950);
+    expect(result.limits.turnTokenLimit).toBe(4_000_000);
     expect(result.limits.offloadTriggerTokens).toBe(642_600);
   });
 
@@ -105,10 +107,12 @@ describe("resolveTokenLimits", () => {
     if (!result.ok) return;
     expect(result.limits.maxOutputTokens).toBe(6_400);
     expect(result.limits.inputTokenLimit).toBe(115_200);
-    expect(result.limits.contextTargetTokens).toBe(32_000);
-    expect(result.limits.historyTokenLimit).toBe(31_900);
-    expect(result.limits.toolResultKeepTokens).toBe(15_950);
-    expect(result.limits.turnTokenLimit).toBe(128_000);
+    expect(result.limits.postCompactTargetTokens).toBe(38_400);
+    expect(result.limits.compactTriggerTokens).toBe(103_680);
+    expect(result.limits.normalHistoryLimit).toBe(103_580);
+    expect(result.limits.postCompactHistoryLimit).toBe(38_300);
+    expect(result.limits.toolResultKeepTokens).toBe(19_150);
+    expect(result.limits.turnTokenLimit).toBe(512_000);
   });
 
   it("keeps the minimum window usable", () => {
@@ -121,9 +125,11 @@ describe("resolveTokenLimits", () => {
     if (!result.ok) return;
     expect(result.limits.maxOutputTokens).toBe(256);
     expect(result.limits.inputTokenLimit).toBe(1_840);
-    expect(result.limits.contextTargetTokens).toBe(1_024);
-    expect(result.limits.historyTokenLimit).toBe(924);
-    expect(result.limits.toolResultKeepTokens).toBe(462);
+    expect(result.limits.postCompactTargetTokens).toBe(1_228);
+    expect(result.limits.compactTriggerTokens).toBe(1_656);
+    expect(result.limits.normalHistoryLimit).toBe(1_556);
+    expect(result.limits.postCompactHistoryLimit).toBe(1_128);
+    expect(result.limits.toolResultKeepTokens).toBe(564);
   });
 
   it("uses MINIMAL_OUTPUT_TOKENS in minimal mode", () => {
@@ -151,7 +157,8 @@ describe("resolveTokenLimits", () => {
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.limits.historyTokenLimit).toBe(21_900);
+    expect(result.limits.normalHistoryLimit).toBe(93_580);
+    expect(result.limits.postCompactHistoryLimit).toBe(28_300);
   });
 
   it("rejects a missing or too-small window", () => {
@@ -169,6 +176,23 @@ describe("resolveTokenLimits", () => {
         mode: "normal",
       }),
     ).toMatchObject({ ok: false, code: "window_invalid" });
+  });
+
+  it("按 70/85/90/30 计算生命周期阈值", () => {
+    const r = resolveTokenLimits({
+      model: { contextWindowTokens: 128_000, maxOutputTokens: 8_000 },
+      fixed: { systemTokens: 1_000, toolSchemaTokens: 2_000, mediaTokenEstimate: 0, currentMessageTokens: 1_000 },
+      mode: "normal",
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.limits.inputTokenLimit).toBe(113_600);
+    expect(r.limits.microCompactTriggerTokens).toBe(79_520);
+    expect(r.limits.compactWarnTokens).toBe(96_560);
+    expect(r.limits.compactTriggerTokens).toBe(102_240);
+    expect(r.limits.postCompactTargetTokens).toBe(38_400);
+    expect(r.limits.normalHistoryLimit).toBe(98_140);
+    expect(r.limits.turnTokenLimit).toBe(512_000);
   });
 
   it("rejects an impossible output cap", () => {
