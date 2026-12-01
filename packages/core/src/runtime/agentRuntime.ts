@@ -88,7 +88,6 @@ import { SUMMARY_MAX_TOKENS } from "../context/summaryPrompt.js";
 import { createSummaryStore } from "../context/summaryStore.js";
 import { prepareOutbound } from "../context/images.js";
 import {
-  TURN_WARN_RATIO,
   estimateJsonTokens,
   estimateRequestTokens,
   estimateTextTokens,
@@ -112,7 +111,14 @@ import {
   readTargetKey,
   type ReadTarget,
 } from "../context/readTarget.js";
-import { createReadGuard, type ReadGuard, type ReadGuardDecision } from "./readGuard.js";
+import {
+  createReadGuard,
+  MAX_FULL_READS_PER_PATH_PER_TURN,
+  MAX_RANGE_READS_PER_PATH_PER_TURN,
+  MAX_RANGE_READ_TOKENS_PER_PATH_PER_TURN,
+  type ReadGuard,
+  type ReadGuardDecision,
+} from "./readGuard.js";
 import {
   createReadThrashDetector,
   type ReadThrashDetector,
@@ -249,7 +255,7 @@ File edits:
 - When the user names a file and you know its path, you may read that short file directly. Use glob to locate a filename; do not list to hunt for it.
 - Never write file contents via shell (no here-strings, Set-Content, Add-Content, Out-File, or redirection).
 - Use glob / grep / list / read to inspect; shell for builds, tests, git, and other commands.
-- You may call read yourself only for a single already-known file that is truly short (a few hundred lines or a few kilobytes). A read is capped; when it is truncated, continue from the absolute line number and do not reread the whole file. Do not load install or deploy scripts, or survey several source files, into this conversation: assign explore and work from its receipt. If the same path has already been omitted or you have already read it two or three times, assign explore; do not page that file in slices. Do not read files with Get-Content, Select-Object, or index slices such as (Get-Content x)[30..38].
+- You may call read yourself only for a single already-known file that is truly short (a few hundred lines or a few kilobytes). A read is capped; when it is truncated, continue from the absolute line number and do not reread the whole file. Do not load install or deploy scripts, or survey several source files, into this conversation: assign explore and work from its receipt. If that path's body is no longer in context (summarized or omitted), do not read the whole file again: a full re-read will not stay in context. You may still read a small range with offset and limit from an absolute line number, and write the conclusion into a note. For the same path in one turn, you may fully read it at most ${MAX_FULL_READS_PER_PATH_PER_TURN} times, and range-read it at most ${MAX_RANGE_READS_PER_PATH_PER_TURN} times or ${MAX_RANGE_READ_TOKENS_PER_PATH_PER_TURN} tokens in total; if you hit those limits, assign explore or worker. Do not read files with Get-Content, Select-Object, or index slices such as (Get-Content x)[30..38].
 ${SEARCH_RULES}
 ${BATCH_RULES}
 ${ASK_USER_RULES}
@@ -270,7 +276,7 @@ File edits:
 - When the user names a file and you know its path, you may read that short file directly. Use glob to locate a filename; do not list to hunt for it.
 - Never write file contents via shell (no heredoc, cat/echo/printf redirects, tee).
 - Use glob / grep / list / read to inspect; shell for builds, tests, git, and other commands.
-- You may call read yourself only for a single already-known file that is truly short (a few hundred lines or a few kilobytes). A read is capped; when it is truncated, continue from the absolute line number and do not reread the whole file. Do not load install or deploy scripts, or survey several source files, into this conversation: assign explore and work from its receipt. If the same path has already been omitted or you have already read it two or three times, assign explore; do not page that file in slices. Do not read files with sed -n, head, tail, or cat slices.
+- You may call read yourself only for a single already-known file that is truly short (a few hundred lines or a few kilobytes). A read is capped; when it is truncated, continue from the absolute line number and do not reread the whole file. Do not load install or deploy scripts, or survey several source files, into this conversation: assign explore and work from its receipt. If that path's body is no longer in context (summarized or omitted), do not read the whole file again: a full re-read will not stay in context. You may still read a small range with offset and limit from an absolute line number, and write the conclusion into a note. For the same path in one turn, you may fully read it at most ${MAX_FULL_READS_PER_PATH_PER_TURN} times, and range-read it at most ${MAX_RANGE_READS_PER_PATH_PER_TURN} times or ${MAX_RANGE_READ_TOKENS_PER_PATH_PER_TURN} tokens in total; if you hit those limits, assign explore or worker. Do not read files with sed -n, head, tail, or cat slices.
 ${SEARCH_RULES}
 ${BATCH_RULES}
 ${ASK_USER_RULES}
@@ -353,9 +359,6 @@ export class AgentRuntime {
   private contextWarned = false;
   /** Thrash warning already emitted this model loop. */
   private compactThrashWarned = false;
-  /** Prompt + completion tokens charged to the current runModelLoop turn. */
-  private turnTokensUsed = 0;
-  private turnLimitWarned = false;
   private listeners = new Set<EventListener>();
   /** Assistant replies already stored when this session was last shown its open tasks. */
   private taskReminderAssistants = new Map<string, number>();
@@ -710,50 +713,6 @@ export class AgentRuntime {
     await this.emitDoneAndMaybeTitle(sessionId, turn_id, "context_limit_exceeded");
   }
 
-  /** The next request would push this turn past its token cap. */
-  private async stopForTurnLimit(
-    sessionId: string,
-    turn_id: string,
-    limits: TokenLimits,
-    used: number,
-    breakdown: TokenBreakdown,
-  ): Promise<void> {
-    const projected = used + breakdown.requestTokenEstimate + limits.activeOutputTokens;
-    const notice = `本轮的 token 用量会超过上限（已用 ${used}，下一次预计到 ${projected} / ${limits.turnTokenLimit}）。已停止，没有发送请求。需要继续时请发「继续」。`;
-    this.emit({ type: "text", turn_id, delta: notice });
-    const msgId = newId("msg");
-    const traceId = newId("trace");
-    if (
-      !(await this.persistMessage(turn_id, {
-        id: msgId,
-        session_id: sessionId,
-        turn_id,
-        role: "assistant",
-        content: notice,
-        trace_id: traceId,
-        created_at: nowIso(),
-      }))
-    ) {
-      return;
-    }
-    await this.persistTrace(turn_id, {
-      id: traceId,
-      session_id: sessionId,
-      turn_id,
-      type: "turn_token_limit",
-      message_id: msgId,
-      detail: {
-        action: "stop",
-        turn_tokens_used: used,
-        projected_tokens: projected,
-        turn_token_limit: limits.turnTokenLimit,
-        request_tokens: breakdown.requestTokenEstimate,
-        active_output_tokens: limits.activeOutputTokens,
-        content: notice,
-      },
-    });
-    await this.emitDoneAndMaybeTitle(sessionId, turn_id, "turn_token_limit");
-  }
 
   async deleteSession(sessionId: string): Promise<void> {
     this.taskReminderAssistants.delete(sessionId);
@@ -1451,8 +1410,6 @@ export class AgentRuntime {
     if (await this.routeByKind(sessionId, turn_id)) return;
     this.pinTurnTools();
     await this.loadTurnMemory();
-    this.turnTokensUsed = 0;
-    this.turnLimitWarned = false;
     this.compactAttempts = 0;
     this.contextWarned = false;
     this.compactThrashWarned = false;
@@ -1633,18 +1590,6 @@ export class AgentRuntime {
         const activeLimits = degraded.level === "normal" ? limits : degraded.limits;
         this.turnLimits = activeLimits;
         const sendFingerprint = toolsFingerprint(sendTools);
-        const projected =
-          this.turnTokensUsed + sendBreakdown.requestTokenEstimate + activeLimits.activeOutputTokens;
-        if (projected > activeLimits.turnTokenLimit) {
-          await this.stopForTurnLimit(
-            sessionId,
-            turn_id,
-            activeLimits,
-            this.turnTokensUsed,
-            sendBreakdown,
-          );
-          return;
-        }
         if (
           !(await this.persistContext(turn_id, {
             sessionId,
@@ -1763,20 +1708,13 @@ export class AgentRuntime {
           return;
         }
 
-        if (usage && (usage.prompt_tokens != null || usage.completion_tokens != null)) {
-          if (usage.prompt_tokens != null) {
-            void this.calibration.update(
-              this.config.baseUrl,
-              this.config.model,
-              usage.prompt_tokens,
-              sendBreakdown.rawRequestTokens,
-            );
-          }
-          this.turnTokensUsed += (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0);
-        } else {
-          // No usage from this endpoint: charge the conservative estimate so the turn cap still binds.
-          this.turnTokensUsed +=
-            sendBreakdown.requestTokenEstimate + estimateTextTokens(assistantText);
+        if (usage && usage.prompt_tokens != null) {
+          void this.calibration.update(
+            this.config.baseUrl,
+            this.config.model,
+            usage.prompt_tokens,
+            sendBreakdown.rawRequestTokens,
+          );
         }
 
         const assistantMsgId = newId("msg");
@@ -1818,75 +1756,6 @@ export class AgentRuntime {
               SYNTHETIC_INTERRUPTED_TOOL,
             );
           }
-          return;
-        }
-
-        if (
-          !this.turnLimitWarned &&
-          this.turnTokensUsed >= TURN_WARN_RATIO * activeLimits.turnTokenLimit
-        ) {
-          this.turnLimitWarned = true;
-          const warnNotice = `本轮 token 用量已到 ${Math.floor((this.turnTokensUsed / activeLimits.turnTokenLimit) * 100)}%，接近本轮上限（${activeLimits.turnTokenLimit}）。到上限后本轮会停止。`;
-          this.emit({ type: "text", turn_id, delta: warnNotice });
-          if (
-            !(await this.persistTrace(turn_id, {
-              session_id: sessionId,
-              turn_id,
-              type: "turn_token_limit",
-              detail: {
-                action: "warn",
-                turn_tokens_used: this.turnTokensUsed,
-                turn_token_limit: activeLimits.turnTokenLimit,
-              },
-            }))
-          ) {
-            return;
-          }
-        }
-        if (toolCalls.length > 0 && this.turnTokensUsed >= activeLimits.turnTokenLimit) {
-          const closed = await this.closeToolCallsWithPersist(
-            sessionId,
-            turn_id,
-            toolCalls,
-            "Cancelled: turn token limit reached.",
-            { turn_token_limit: true },
-          );
-          if (!closed) return;
-          const notice = `已达到本轮 token 上限（${this.turnTokensUsed} / ${activeLimits.turnTokenLimit}）。已停止，未执行这批工具调用。需要继续时请发「继续」。`;
-          this.emit({ type: "text", turn_id, delta: notice });
-          const noticeMsgId = newId("msg");
-          const noticeTraceId = newId("trace");
-          if (
-            !(await this.persistMessage(turn_id, {
-              id: noticeMsgId,
-              session_id: sessionId,
-              turn_id,
-              role: "assistant",
-              content: notice,
-              trace_id: noticeTraceId,
-              created_at: nowIso(),
-            }))
-          ) {
-            return;
-          }
-          if (
-            !(await this.persistTrace(turn_id, {
-              id: noticeTraceId,
-              session_id: sessionId,
-              turn_id,
-              type: "turn_token_limit",
-              message_id: noticeMsgId,
-              detail: {
-                action: "stop",
-                turn_tokens_used: this.turnTokensUsed,
-                turn_token_limit: activeLimits.turnTokenLimit,
-                content: notice,
-              },
-            }))
-          ) {
-            return;
-          }
-          await this.emitDoneAndMaybeTitle(sessionId, turn_id, "turn_token_limit");
           return;
         }
 

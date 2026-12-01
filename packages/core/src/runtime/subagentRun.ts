@@ -9,7 +9,6 @@ import { assembleContext, buildSystemContent } from "../context/assemble.js";
 import { projectAuditMessages, toolsFingerprint } from "../context/auditContext.js";
 import { prepareOutbound } from "../context/images.js";
 import {
-  TURN_WARN_RATIO,
   estimateJsonTokens,
   estimateRequestTokens,
   estimateTextTokens,
@@ -117,8 +116,6 @@ export async function runIsolatedSubagent(opts: {
   let finalText = "";
   let failed = false;
   const calibration = opts.calibration ?? createCalibrationStore();
-  let turnTokensUsed = 0;
-  let turnLimitWarned = false;
 
   const finish = async (status: SubagentMeta["status"], result: ToolResult): Promise<ToolResult> => {
     await store.updateMeta({ status });
@@ -196,18 +193,6 @@ export async function runIsolatedSubagent(opts: {
         });
         break;
       }
-      const projected = turnTokensUsed + breakdown.requestTokenEstimate + limits.activeOutputTokens;
-      if (projected > limits.turnTokenLimit) {
-        failed = true;
-        finalText = "Subagent stopped: turn token limit reached.";
-        await trace(store, opts.sessionId, turnId, "turn_token_limit", {
-          action: "stop",
-          turn_tokens_used: turnTokensUsed,
-          projected_tokens: projected,
-          turn_token_limit: limits.turnTokenLimit,
-        });
-        break;
-      }
       await trace(store, opts.sessionId, turnId, "llm_request", {
         model: opts.config.model,
         context_id: requestId,
@@ -278,18 +263,13 @@ export async function runIsolatedSubagent(opts: {
         break;
       }
 
-      if (usage && (usage.prompt_tokens != null || usage.completion_tokens != null)) {
-        if (usage.prompt_tokens != null) {
-          void calibration.update(
-            opts.config.baseUrl,
-            opts.config.model,
-            usage.prompt_tokens,
-            breakdown.rawRequestTokens,
-          );
-        }
-        turnTokensUsed += (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0);
-      } else {
-        turnTokensUsed += breakdown.requestTokenEstimate + estimateTextTokens(assistantText);
+      if (usage && usage.prompt_tokens != null) {
+        void calibration.update(
+          opts.config.baseUrl,
+          opts.config.model,
+          usage.prompt_tokens,
+          breakdown.rawRequestTokens,
+        );
       }
 
       const assistant: Message = {
@@ -308,49 +288,6 @@ export async function runIsolatedSubagent(opts: {
         tool_calls: toolCalls.map((call) => call.function.name),
         calibrated: usage?.prompt_tokens != null,
       }, usage);
-
-      if (!turnLimitWarned && turnTokensUsed >= TURN_WARN_RATIO * limits.turnTokenLimit) {
-        turnLimitWarned = true;
-        await trace(store, opts.sessionId, turnId, "turn_token_limit", {
-          action: "warn",
-          turn_tokens_used: turnTokensUsed,
-          turn_token_limit: limits.turnTokenLimit,
-        });
-      }
-      if (toolCalls.length > 0 && turnTokensUsed >= limits.turnTokenLimit) {
-        const stopContent = "Subagent stopped: turn token limit reached.";
-        for (const tc of toolCalls) {
-          opts.onTool?.({ type: "tool_call", tool_call: tc });
-          opts.onTool?.({
-            type: "tool_result",
-            tool_call_id: tc.id,
-            content: stopContent,
-            is_error: true,
-          });
-          const toolMsg: Message = {
-            id: newId("msg"),
-            session_id: opts.sessionId,
-            turn_id: turnId,
-            role: "tool",
-            name: tc.function.name,
-            tool_call_id: tc.id,
-            tool_call_arguments: tc.function.arguments,
-            content: stopContent,
-            is_error: true,
-            created_at: nowIso(),
-          };
-          messages.push(toolMsg);
-          await store.appendMessage(toolMsg);
-        }
-        await trace(store, opts.sessionId, turnId, "turn_token_limit", {
-          action: "stop",
-          turn_tokens_used: turnTokensUsed,
-          turn_token_limit: limits.turnTokenLimit,
-        });
-        failed = true;
-        finalText = stopContent;
-        break;
-      }
 
       if (toolCalls.length === 0) {
         finalText = assistantText;

@@ -3,6 +3,11 @@ import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AgentRuntime, buildDefaultSystemPrompt } from "../src/runtime/agentRuntime.js";
+import {
+  MAX_FULL_READS_PER_PATH_PER_TURN,
+  MAX_RANGE_READS_PER_PATH_PER_TURN,
+  MAX_RANGE_READ_TOKENS_PER_PATH_PER_TURN,
+} from "../src/runtime/readGuard.js";
 import { SHELL_TOOL_NAME } from "../src/tools/host.js";
 import type { LlmProvider, LlmStreamChunk, LlmChatRequest } from "../src/provider/types.js";
 import type { Message, RuntimeEvent, AgentConfig } from "../types.js";
@@ -106,7 +111,6 @@ describe("AgentRuntime", () => {
     expect(prompt).toContain("what finished looks like");
     expect(prompt).toContain("From what you find, fix the bug");
     expect(prompt).toContain("must go to explore");
-    expect(prompt).toContain("two or three times");
     expect(prompt).not.toContain("Do not delegate understanding");
     expect(prompt).not.toContain("Read a short file (a few hundred lines or less)");
     expect(prompt).toContain("Choosing the type is the tool limit");
@@ -140,6 +144,20 @@ describe("AgentRuntime", () => {
     expect(prompt).toContain("read");
     expect(prompt).not.toContain("keyword_search");
     expect(prompt).not.toContain("read_file");
+  });
+
+  it("教模型在正文离开上下文后不要整读，只读小区间并遵守读护栏预算", () => {
+    const prompt = buildDefaultSystemPrompt("/tmp/demo");
+    expect(prompt).not.toContain("do not page that file in slices");
+    expect(prompt).not.toContain("two or three times");
+    expect(prompt).toContain("summarized or omitted");
+    expect(prompt).toContain("do not read the whole file again");
+    expect(prompt).toContain("a full re-read will not stay in context");
+    expect(prompt).toContain("You may still read a small range with offset and limit");
+    expect(prompt).toContain("write the conclusion into a note");
+    expect(prompt).toContain("fully read it at most " + MAX_FULL_READS_PER_PATH_PER_TURN + " times");
+    expect(prompt).toContain("range-read it at most " + MAX_RANGE_READS_PER_PATH_PER_TURN + " times or " + MAX_RANGE_READ_TOKENS_PER_PATH_PER_TURN + " tokens in total");
+    expect(prompt).toContain("assign explore or worker");
   });
 
   let workspace: string;

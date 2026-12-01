@@ -2,7 +2,6 @@ import { assembleContext, buildSystemContent } from "../context/assemble.js";
 import { projectAuditMessages, toolsFingerprint } from "../context/auditContext.js";
 import { prepareOutbound } from "../context/images.js";
 import {
-  TURN_WARN_RATIO,
   estimateJsonTokens,
   estimateRequestTokens,
   estimateTextTokens,
@@ -78,8 +77,6 @@ export class ExplainRuntime {
   private readonly config: AgentConfig;
   private readonly fetchImpl: typeof fetch | undefined;
   private readonly calibration: CalibrationStore;
-  private turnTokensUsed = 0;
-  private turnLimitWarned = false;
   private listeners = new Set<Listener>();
   private abort: AbortController | null = null;
   private running = false;
@@ -221,8 +218,6 @@ export class ExplainRuntime {
 
   private async loop(sessionId: string, turnId: string): Promise<void> {
     let steps = 0;
-    this.turnTokensUsed = 0;
-    this.turnLimitWarned = false;
     while (this.abort && !this.abort.signal.aborted) {
       this.emit({ type: "status", session_id: sessionId, turn_id: turnId, phase: "assembling" });
       const history = await this.store.readMessages(sessionId);
@@ -343,32 +338,6 @@ export class ExplainRuntime {
         this.emit({ type: "done", session_id: sessionId, turn_id: turnId, reason: "error" });
         return;
       }
-      const projected = this.turnTokensUsed + breakdown.requestTokenEstimate + limits.activeOutputTokens;
-      if (projected > limits.turnTokenLimit) {
-        const notice = `本轮的 token 用量会超过上限（已用 ${this.turnTokensUsed}，下一次预计到 ${projected} / ${limits.turnTokenLimit}）。已停止。`;
-        await this.store.appendMessage({
-          id: newId("msg"),
-          session_id: sessionId,
-          turn_id: turnId,
-          role: "assistant",
-          content: notice,
-          created_at: nowIso(),
-        });
-        await this.store.appendTrace({
-          session_id: sessionId,
-          turn_id: turnId,
-          type: "turn_token_limit",
-          detail: {
-            action: "stop",
-            turn_tokens_used: this.turnTokensUsed,
-            projected_tokens: projected,
-            turn_token_limit: limits.turnTokenLimit,
-            content: notice,
-          },
-        });
-        this.emit({ type: "done", session_id: sessionId, turn_id: turnId, reason: "turn_token_limit" });
-        return;
-      }
       await this.store.appendContext({
         sessionId,
         id: requestId,
@@ -469,18 +438,13 @@ export class ExplainRuntime {
         return;
       }
 
-      if (usage && (usage.prompt_tokens != null || usage.completion_tokens != null)) {
-        if (usage.prompt_tokens != null) {
-          void this.calibration.update(
-            this.config.baseUrl,
-            this.config.model,
-            usage.prompt_tokens,
-            breakdown.rawRequestTokens,
-          );
-        }
-        this.turnTokensUsed += (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0);
-      } else {
-        this.turnTokensUsed += breakdown.requestTokenEstimate + estimateTextTokens(assistantText);
+      if (usage && usage.prompt_tokens != null) {
+        void this.calibration.update(
+          this.config.baseUrl,
+          this.config.model,
+          usage.prompt_tokens,
+          breakdown.rawRequestTokens,
+        );
       }
 
       await this.store.appendMessage({
@@ -504,48 +468,6 @@ export class ExplainRuntime {
           calibrated: usage?.prompt_tokens != null,
         },
       });
-
-      if (!this.turnLimitWarned && this.turnTokensUsed >= TURN_WARN_RATIO * limits.turnTokenLimit) {
-        this.turnLimitWarned = true;
-        const warnNotice = `本轮 token 用量已到 ${Math.floor((this.turnTokensUsed / limits.turnTokenLimit) * 100)}%，接近本轮上限（${limits.turnTokenLimit}）。到上限后本轮会停止。`;
-        this.emit({ type: "text", session_id: sessionId, turn_id: turnId, delta: warnNotice });
-        await this.store.appendTrace({
-          session_id: sessionId,
-          turn_id: turnId,
-          type: "turn_token_limit",
-          detail: {
-            action: "warn",
-            turn_tokens_used: this.turnTokensUsed,
-            turn_token_limit: limits.turnTokenLimit,
-          },
-        });
-      }
-      if (toolCalls.length > 0 && this.turnTokensUsed >= limits.turnTokenLimit) {
-        await this.closeTools(sessionId, turnId, toolCalls, "Cancelled: turn token limit reached.");
-        const notice = `已达到本轮 token 上限（${this.turnTokensUsed} / ${limits.turnTokenLimit}）。已停止，未执行这批工具调用。`;
-        this.emit({ type: "text", session_id: sessionId, turn_id: turnId, delta: notice });
-        await this.store.appendMessage({
-          id: newId("msg"),
-          session_id: sessionId,
-          turn_id: turnId,
-          role: "assistant",
-          content: notice,
-          created_at: nowIso(),
-        });
-        await this.store.appendTrace({
-          session_id: sessionId,
-          turn_id: turnId,
-          type: "turn_token_limit",
-          detail: {
-            action: "stop",
-            turn_tokens_used: this.turnTokensUsed,
-            turn_token_limit: limits.turnTokenLimit,
-            content: notice,
-          },
-        });
-        this.emit({ type: "done", session_id: sessionId, turn_id: turnId, reason: "turn_token_limit" });
-        return;
-      }
 
       if (!toolCalls.length) {
         this.emit({ type: "done", session_id: sessionId, turn_id: turnId, reason: "completed" });

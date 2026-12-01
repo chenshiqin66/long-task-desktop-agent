@@ -8,6 +8,8 @@ import type { AgentConfig, RuntimeEvent, TraceEvent } from "../src/types.js";
 import { DEFAULT_AGENT_CONFIG } from "../src/types.js";
 import { createCalibrationStore } from "../src/context/tokenCalibration.js";
 import { ToolHost } from "../src/tools/host.js";
+import { runIsolatedSubagent } from "../src/runtime/subagentRun.js";
+import { toolsForSubagent } from "../src/tools/agentTool.js";
 import { rmWorkspace } from "./rmWorkspace.js";
 
 function config(over: Partial<AgentConfig> = {}): AgentConfig {
@@ -117,7 +119,7 @@ describe("token limits in the runtime", () => {
     expect(seen[0]?.maxTokens).toBe(6_400);
   });
 
-  it("stops before sending when the projected request would pass the turn cap", async () => {
+  it("still sends when the projected request would have passed the old turn cap", async () => {
     const seen: LlmChatRequest[] = [];
     const rt = new AgentRuntime({
       workspacePath: workspace,
@@ -125,17 +127,15 @@ describe("token limits in the runtime", () => {
       provider: scripted([[text("hi")]], seen),
       calibration: calibrationFor(workspace),
     });
-    const { done, traces } = await run(rt);
-    expect(seen).toHaveLength(0);
-    expect(done).toContain("turn_token_limit");
-    expect(
-      traces.some(
-        (trace) => trace.type === "turn_token_limit" && trace.detail?.action === "stop",
-      ),
-    ).toBe(true);
+    const { done, traces, messages } = await run(rt);
+    expect(seen).toHaveLength(1);
+    expect(messages.some((message) => message.content === "hi")).toBe(true);
+    expect(done).toContain("completed");
+    expect(done).not.toContain("turn_token_limit");
+    expect(traces.some((trace) => trace.type === "turn_token_limit")).toBe(false);
   });
 
-  it("does not execute tool calls after usage reaches the turn cap", async () => {
+  it("still executes tool calls after usage exceeds the old turn cap", async () => {
     const executed: string[] = [];
     const original = ToolHost.prototype.execute;
     const spy = vi
@@ -156,16 +156,13 @@ describe("token limits in the runtime", () => {
         calibration: calibrationFor(workspace),
       });
       const { done, traces, messages } = await run(rt);
-      expect(seen).toHaveLength(1);
-      expect(executed).toEqual([]);
-      expect(done).toContain("turn_token_limit");
+      expect(seen).toHaveLength(2);
+      expect(executed).toContain("list");
+      expect(done).toContain("completed");
+      expect(done).not.toContain("turn_token_limit");
       const tool = messages.find((message) => message.role === "tool");
-      expect(tool?.content).toContain("turn token limit");
-      expect(
-        traces.some(
-          (trace) => trace.type === "turn_token_limit" && trace.detail?.action === "stop",
-        ),
-      ).toBe(true);
+      expect(tool?.content).not.toContain("turn token limit");
+      expect(traces.some((trace) => trace.type === "turn_token_limit")).toBe(false);
     } finally {
       spy.mockRestore();
     }
@@ -192,7 +189,7 @@ describe("token limits in the runtime", () => {
     expect(messages.some((message) => message.content === "hi")).toBe(true);
   });
 
-  it("warns at 75% and still allows the next request", async () => {
+  it("does not warn at 75% of the old turn cap and still allows the next request", async () => {
     const seen: LlmChatRequest[] = [];
     const rt = new AgentRuntime({
       workspacePath: workspace,
@@ -204,7 +201,6 @@ describe("token limits in the runtime", () => {
         ],
         seen,
       ),
-      // Keep the estimate stable so the 75% warning and the next request coexist.
       calibration: { factorFor: () => 1, update: async () => {} },
     });
     const texts: string[] = [];
@@ -212,12 +208,73 @@ describe("token limits in the runtime", () => {
       if (event.type === "text") texts.push(event.delta);
     });
     expect(seen).toHaveLength(2);
-    expect(texts.join("")).toContain("接近本轮上限");
+    expect(texts.join("")).not.toContain("接近本轮上限");
+    expect(texts.join("")).not.toContain("本轮 token 用量已到");
     expect(done).toContain("completed");
-    expect(
-      traces.some(
-        (trace) => trace.type === "turn_token_limit" && trace.detail?.action === "warn",
-      ),
-    ).toBe(true);
+    expect(done).not.toContain("turn_token_limit");
+    expect(traces.some((trace) => trace.type === "turn_token_limit")).toBe(false);
+  });
+
+  it("still sends a subagent request when the projection would have passed the old turn cap", async () => {
+    const seen: LlmChatRequest[] = [];
+    const result = await runIsolatedSubagent({
+      workspacePath: workspace,
+      sessionId: "s1",
+      parentTurnId: "turn1",
+      parentToolCallId: "c0",
+      config: config({ turnTokenLimit: 100 }),
+      provider: scripted([[text("report")]], seen),
+      skillsRoot: workspace,
+      tools: new ToolHost().subset(toolsForSubagent("explore")),
+      signal: new AbortController().signal,
+      subagentType: "explore",
+      task: "say hi",
+      description: "say hi",
+    });
+    expect(seen).toHaveLength(1);
+    expect(result.is_error).toBe(false);
+    expect(result.content).toContain("report");
+    expect(result.content).not.toContain("turn token limit");
+  });
+
+  it("still executes subagent tool calls after usage exceeds the old turn cap", async () => {
+    const executed: string[] = [];
+    const original = ToolHost.prototype.execute;
+    const spy = vi
+      .spyOn(ToolHost.prototype, "execute")
+      .mockImplementation(async function (this: ToolHost, name, argsJson, ctx) {
+        executed.push(name);
+        return original.call(this, name, argsJson, ctx);
+      });
+    try {
+      const seen: LlmChatRequest[] = [];
+      const result = await runIsolatedSubagent({
+        workspacePath: workspace,
+        sessionId: "s1",
+        parentTurnId: "turn1",
+        parentToolCallId: "c0",
+        config: config({ turnTokenLimit: 20_000 }),
+        provider: scripted(
+          [
+            [call("c1", "list", { path: "." }), usage(12_000, 9_000)],
+            [text("report"), usage(100, 100)],
+          ],
+          seen,
+        ),
+        skillsRoot: workspace,
+        tools: new ToolHost().subset(toolsForSubagent("explore")),
+        signal: new AbortController().signal,
+        subagentType: "explore",
+        task: "list the workspace",
+        description: "list workspace",
+      });
+      expect(seen).toHaveLength(2);
+      expect(executed).toContain("list");
+      expect(result.is_error).toBe(false);
+      expect(result.content).toContain("report");
+      expect(result.content).not.toContain("turn token limit");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

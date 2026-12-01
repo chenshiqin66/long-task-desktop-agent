@@ -288,7 +288,7 @@ npm start
 | `searchBaseUrl` | 空 | 旧配置：没有网搜模型时 `web_search` 的地址。空着用 `https://api.deepseek.com`，不从对话模型的 `baseUrl` 推导 |
 | `searchApiKey` | 无 | 旧配置：没有网搜模型时 `web_search` 的密钥。不回退到对话模型的 `apiKey` |
 
-生文模型的 `contextWindowTokens`（必填）、`maxOutputTokens`、`contextTargetTokens`、`turnTokenLimit` 属于 `models[]` 里的模型条目，不在上表。新建模型默认窗口 128000、输出 8000；后三项留空时按窗口派生。没有窗口的模型不会发送请求。
+生文模型的 `contextWindowTokens`（必填）、`maxOutputTokens`、`contextTargetTokens`、`turnTokenLimit` 属于 `models[]` 里的模型条目，不在上表。新建模型默认窗口 128000、输出 8000；输出上限和压缩后目标留空时按窗口派生。`turnTokenLimit` 字段仍可保存，但运行时不再按轮累加用量警告或停止。没有窗口的模型不会发送请求。
 
 ## 连接 MCP
 

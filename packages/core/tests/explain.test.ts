@@ -312,23 +312,30 @@ describe("ExplainRuntime", () => {
     expect(user.content.some((part) => part.type === "video_url")).toBe(true);
   });
 
-  it("stops its own turn at the turn token limit without running tools", async () => {
+  it("does not stop its own turn at the old turn token cap and still runs tools", async () => {
     const sessions = new SessionStore(workspace);
     const meta = await sessions.createSession();
     const seen: LlmChatRequest[] = [];
+    let n = 0;
     const provider: LlmProvider = {
       chatStream(req) {
         seen.push(req);
+        n += 1;
+        if (n === 1) {
+          return (async function* () {
+            yield {
+              type: "tool_call_delta" as const,
+              tool_call: {
+                id: "c1",
+                type: "function" as const,
+                function: { name: "web_search", arguments: JSON.stringify({ query: "x" }) },
+              },
+            };
+            yield { type: "usage" as const, usage: { prompt_tokens: 60_000, completion_tokens: 5_000 } };
+          })();
+        }
         return (async function* () {
-          yield {
-            type: "tool_call_delta" as const,
-            tool_call: {
-              id: "c1",
-              type: "function" as const,
-              function: { name: "web_search", arguments: JSON.stringify({ query: "x" }) },
-            },
-          };
-          yield { type: "usage" as const, usage: { prompt_tokens: 60_000, completion_tokens: 5_000 } };
+          yield { type: "text" as const, text: "看到了" };
         })();
       },
     };
@@ -344,9 +351,11 @@ describe("ExplainRuntime", () => {
       if (event.type === "tool_result") toolResults.push(event.content);
     });
     await rt.submit(meta.session_id, "解释一下");
-    expect(seen).toHaveLength(1);
-    expect(done).toContain("turn_token_limit");
-    expect(toolResults.join("\n")).toContain("turn token limit");
+    expect(seen).toHaveLength(2);
+    expect(toolResults.length).toBeGreaterThan(0);
+    expect(toolResults.join("\n")).not.toContain("turn token limit");
+    expect(done).toContain("completed");
+    expect(done).not.toContain("turn_token_limit");
   });
 
   it("refuses to send when the explain model has no context window", async () => {

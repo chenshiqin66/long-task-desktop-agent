@@ -108,6 +108,7 @@ describe("default system prompt", () => {
     const prompt = buildDefaultSystemPrompt(process.cwd());
     expect(prompt).toContain("Put calls that do not depend on each other in the same response.");
     expect(prompt).toContain("You may call read yourself only for a single already-known file that is truly short");
-    expect(prompt).toContain("do not page that file in slices");
+    expect(prompt).not.toContain("do not page that file in slices");
+    expect(prompt).toContain("You may still read a small range with offset and limit");
   });
 });
