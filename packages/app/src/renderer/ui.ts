@@ -869,6 +869,20 @@ export function appendPermissionCard(
  */
 let foldedAskRequestId: string | null = null;
 
+/** Scroll the question and options; never chain the wheel to the chat behind the card. */
+function isolateAskCardWheel(card: HTMLElement, body: HTMLElement): void {
+  card.addEventListener(
+    "wheel",
+    (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const line = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? body.clientHeight : 1;
+      body.scrollTop += event.deltaY * line;
+    },
+    { passive: false },
+  );
+}
+
 export function appendAskCard(
   container: HTMLElement,
   opts: {
@@ -912,8 +926,7 @@ export function appendAskCard(
   stop.onclick = () => opts.onCancel();
   const row = el("div", { class: "ask-row" });
   row.append(hint, stop);
-  body.append(row);
-  card.append(head, preview, body);
+  card.append(head, preview, body, row);
   toggle.onclick = () => {
     const nowFolded = !card.classList.contains("is-folded");
     card.classList.toggle("is-folded", nowFolded);
@@ -923,6 +936,7 @@ export function appendAskCard(
   };
   container.hidden = false;
   container.appendChild(card);
+  isolateAskCardWheel(card, body);
   card.scrollIntoView({ block: "nearest", behavior: "smooth" });
   return card;
 }
