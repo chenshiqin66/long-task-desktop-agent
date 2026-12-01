@@ -2,12 +2,15 @@ import { open, stat } from "node:fs/promises";
 import { estimateTextTokens } from "../context/tokenBudget.js";
 import { createPathPolicy, type PathPolicy } from "../pathPolicy.js";
 import type { Tool, ToolContext, ToolResult } from "./types.js";
+import { clampReceiptNote } from "./toolReceipt.js";
 
 export const READ_TOOL_NAME = "read";
 export const READ_MAX_TOKENS = 25_000;
 export const READ_MAX_BYTES = 262_144;
 export const READ_DEFAULT_LINES = 2_000;
 export const READ_MAX_LINE_CHARS = 2_000;
+/** Maximum numbered lines included in the first model-facing result. */
+export const READ_PREVIEW_LINES = 80;
 
 const NOTE_RESERVE_TOKENS = 120;
 
@@ -86,17 +89,21 @@ async function collectReadWindow(
   }
 }
 
+/** True when a read result is a receipt plus a short window, not the whole file. */
+export function isIncompleteReadPreview(content: string): boolean {
+  return /To read more, call read with offset/i.test(content) || /continue offset=/.test(content);
+}
 export const readTool: Tool = {
   definition: {
     name: READ_TOOL_NAME,
     description:
-      "Read a file under a workspace or additional root. Returns absolute numbered lines. Default cap is 2000 lines, 25k tokens, and 256KB. Use offset and limit to read a range.",
+      "Read a file under a workspace or additional root. Returns a receipt with the workspace-relative path plus a short preview window (at most 80 lines). The file itself remains on disk; use offset and limit to read the next range. Default preview is 80 lines, with caps of 25k tokens and 256KB.",
     parameters: {
       type: "object",
       properties: {
         path: { type: "string", description: "File to read, relative to an allowed root or absolute." },
         offset: { type: "number", description: "1-based absolute start line. Default 1." },
-        limit: { type: "number", description: "Maximum lines to return. Default 2000." },
+        limit: { type: "number", description: "Maximum lines to preview. Default and cap is 80." },
         allow_large: { type: "boolean", description: "Reserved for an explicit large-file request. Token, byte, and line caps still apply." },
       },
       required: ["path"],
@@ -109,10 +116,11 @@ export const readTool: Tool = {
 
     const offset =
       typeof args.offset === "number" && Number.isFinite(args.offset) ? Math.max(1, Math.floor(args.offset)) : 1;
-    const limit =
+    const requestedLimit =
       typeof args.limit === "number" && Number.isFinite(args.limit)
         ? Math.max(0, Math.floor(args.limit))
-        : READ_DEFAULT_LINES;
+        : READ_PREVIEW_LINES;
+    const limit = Math.min(requestedLimit, READ_PREVIEW_LINES);
     const isRange = typeof args.offset === "number" || typeof args.limit === "number";
 
     const policy = policyOf(ctx);
@@ -174,6 +182,7 @@ export const readTool: Tool = {
     const moreInRange = started ? y < requestedEnd : limit > 0 && offset <= totalLines;
     const truncated = tokenTruncated || moreInRange || (window.largerThanMaxBytes && moreInFile);
 
+    notes.unshift(`Read receipt: ${resolved.displayPath} (${totalLines} lines)`);
     if (longerLine) {
       notes.push(`one or more lines are longer than ${READ_MAX_LINE_CHARS} characters; truncated`);
     }
@@ -189,14 +198,18 @@ export const readTool: Tool = {
       } else {
         notes.push(`returned absolute lines ${offset}-${y} of ${totalLines} lines; continue offset=${y + 1}`);
       }
+      notes.push(`To read more, call read with offset and limit (e.g. offset=${y + 1}).`);
     } else if (started) {
       notes.push(`returned absolute lines ${offset}-${y} of ${totalLines} lines`);
+      if (moreInFile) {
+        notes.push(`To read more, call read with offset and limit (e.g. offset=${y + 1}).`);
+      }
     } else if (offset > totalLines) {
       notes.push(`offset ${offset} is past the end of the file (${totalLines} lines)`);
     }
 
-    const parts = [...formatted];
-    if (notes.length) parts.push(notes.join("\n"));
-    return { content: parts.join("\n"), is_error: false };
+    const header = clampReceiptNote(notes.join("\n"), resolved.displayPath);
+    const content = formatted.length ? `${header}\n${formatted.join("\n")}` : header;
+    return { content, is_error: false };
   },
 };

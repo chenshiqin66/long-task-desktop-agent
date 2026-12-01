@@ -2,16 +2,18 @@ import { readdir, realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { isPathInside } from "../pathSandbox.js";
 import type { Tool, ToolResult } from "./types.js";
+import { listingReceipt, persistToolArtifact, shouldReceiptListing } from "./toolReceipt.js";
 import { policyOf } from "./write.js";
 
 export const LIST_TOOL_NAME = "list";
+export { LISTING_RECEIPT_MAX_CHARS, LISTING_RECEIPT_MAX_ENTRIES } from "./toolReceipt.js";
 const DEFAULT_MAX_RESULTS = 500;
 
 export const listTool: Tool = {
   definition: {
     name: LIST_TOOL_NAME,
     description:
-      "List one directory under a workspace or additional root. Not recursive. Directories are marked with a trailing slash. Use glob to search deeper.",
+      "List one directory under a workspace or additional root. Not recursive. Directories are marked with a trailing slash. Returns the names directly when there are at most 50 entries and 2000 characters; otherwise returns a receipt with the count and the workspace-relative path of the saved listing, which you can read with offset and limit. Use glob to search deeper.",
     parameters: {
       type: "object",
       properties: {
@@ -48,6 +50,10 @@ export const listTool: Tool = {
           continue;
         }
         names.push(isDir ? `${entry.name}/` : entry.name);
+      }
+      if (shouldReceiptListing(names)) {
+        const dump = await persistToolArtifact(ctx, "list", names.join("\n"));
+        return { content: listingReceipt(names.length, dump), is_error: false };
       }
       const shown = names.slice(0, maxResults);
       const truncated = names.length > shown.length;

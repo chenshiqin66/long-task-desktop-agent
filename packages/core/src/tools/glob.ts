@@ -2,6 +2,14 @@ import { readdir, stat } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { createPathPolicy, type PathPolicy } from "../pathPolicy.js";
 import type { Tool, ToolContext, ToolResult } from "./types.js";
+import {
+  GLOB_RECEIPT_MAX_ENTRIES,
+  listingReceipt,
+  persistToolArtifact,
+  previewItems,
+} from "./toolReceipt.js";
+
+export { GLOB_RECEIPT_MAX_ENTRIES } from "./toolReceipt.js";
 
 export const GLOB_TOOL_NAME = "glob";
 
@@ -97,7 +105,7 @@ export const globTool: Tool = {
   definition: {
     name: GLOB_TOOL_NAME,
     description:
-      "Find files by glob pattern under a workspace or additional root. A pattern without a slash matches any depth by basename; a pattern with a slash matches that relative path (* does not cross /). Skip ignored directories such as node_modules. Default 100 results, at most 500.",
+      "Find files by glob pattern under a workspace or additional root. A pattern without a slash matches any depth by basename; a pattern with a slash matches that relative path (* does not cross /). Skip ignored directories such as node_modules. Returns matches directly when there are at most 20 paths; otherwise returns a receipt with the count, the workspace-relative path of the saved listing, and a preview of the first 20 paths, which you can read with offset and limit. Default collection cap 100 results, at most 500.",
     parameters: {
       type: "object",
       properties: {
@@ -159,6 +167,12 @@ export const globTool: Tool = {
     hits.sort((a, b) => a.localeCompare(b));
     const sliced = hits.slice(offset);
     const shown = sliced.slice(0, maxResults);
+    if (shown.length > GLOB_RECEIPT_MAX_ENTRIES || hits.length > GLOB_RECEIPT_MAX_ENTRIES) {
+      const dump = await persistToolArtifact(ctx, "glob", hits.join("\n"));
+      const note = listingReceipt(hits.length, dump);
+      const { preview } = previewItems(shown, GLOB_RECEIPT_MAX_ENTRIES);
+      return { content: preview ? `${note}\n${preview}` : note, is_error: false };
+    }
     const truncated = sliced.length > shown.length;
     let content = shown.join("\n");
     if (truncated) {

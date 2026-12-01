@@ -18,8 +18,9 @@ export interface PathReadStats {
 }
 
 /**
- * What the runtime knows about each path this turn: whether its bytes are in
- * context, and how often it has been read. Reset at the start of every turn.
+ * What the runtime knows about each path: whether its bytes are in context,
+ * and how often it has been read this turn. resetTurn keeps summarized and
+ * offloaded states so a later turn cannot re-load a full body, and clears the rest.
  */
 export interface RetentionLedger {
   key(target: ReadTarget): string;
@@ -103,8 +104,14 @@ export function createRetentionLedger(): RetentionLedger {
       stats.set(key, empty());
     },
     resetTurn() {
-      states.clear();
-      stats.clear();
+      for (const [key, state] of [...states.entries()]) {
+        if (state === "summarized" || state === "offloaded") {
+          stats.set(key, empty());
+          continue;
+        }
+        states.delete(key);
+        stats.delete(key);
+      }
     },
   };
 }

@@ -526,7 +526,7 @@ export class ExplainRuntime {
         );
         return "cancelled";
       }
-      const result = await this.tools.execute(call.function.name, call.function.arguments, ctx);
+      const result = await this.tools.execute(call.function.name, call.function.arguments, { ...ctx, toolCallId: call.id });
       await this.store.appendMessage({
         id: newId("msg"),
         session_id: sessionId,

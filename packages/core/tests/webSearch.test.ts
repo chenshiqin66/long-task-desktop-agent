@@ -1,15 +1,23 @@
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import { ToolHost, createBuiltinTools, resolveWebSearchUrl } from "../src/tools/host.js";
+import { createPathPolicy } from "../src/pathPolicy.js";
 import type { ToolContext } from "../src/tools/types.js";
 
-function baseCtx(over: Partial<ToolContext> = {}): ToolContext {
+async function baseCtx(over: Partial<ToolContext> = {}): Promise<ToolContext> {
+  const ws = over.workspacePath ?? (await mkdtemp(join(tmpdir(), "web-search-")));
   return {
-    workspacePath: "/tmp/ws",
+    workspacePath: ws,
+    pathPolicy: createPathPolicy({ workspacePath: ws }),
     bashTimeoutMs: 5_000,
     maxToolOutputChars: 8_000,
     maxReadChars: 50,
     maxSearchResults: 10,
     searchApiKey: "sk-test",
+    sessionId: "sess-web",
+    toolCallId: "call_search",
     ...over,
   };
 }
@@ -36,7 +44,7 @@ describe("web_search", () => {
     const r = await host.execute(
       "web_search",
       JSON.stringify({ query: "hello" }),
-      baseCtx({ searchApiKey: "", fetchImpl }),
+      await baseCtx({ searchApiKey: "", fetchImpl }),
     );
     expect(r.is_error).toBe(true);
     expect(r.content).toMatch(/API key/);
@@ -67,27 +75,34 @@ describe("web_search", () => {
     };
 
     const host = new ToolHost(createBuiltinTools());
+    const searchCtx = await baseCtx({ fetchImpl });
     const r = await host.execute(
       "web_search",
       JSON.stringify({ query: "DeepSeek V4", count: 5 }),
-      baseCtx({ fetchImpl }),
+      searchCtx,
     );
     expect(r.is_error).toBe(false);
     expect(r.content).toContain("DeepSeek V4");
     expect(r.content).toContain("https://example.com/v4");
-    expect(r.content).toContain("DeepSeek released V4");
+    expect(r.content).not.toContain("DeepSeek released V4");
+    const pathMatch = r.content.match(/Full results saved at: (\S+)/);
+    expect(pathMatch?.[1]).toBeTruthy();
+    const rel = pathMatch![1]!.trim();
+    expect(rel.startsWith(".agent/sessions/")).toBe(true);
+    const body = await readFile(join(searchCtx.workspacePath, rel), "utf8");
+    expect(body).toContain("DeepSeek released V4");
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe("https://api.deepseek.com/v1/tools/search");
     const headers = calls[0]!.init.headers as Record<string, string>;
     expect(headers.Authorization).toBe("Bearer sk-test");
-    const body = JSON.parse(String(calls[0]!.init.body)) as {
+    const reqBody = JSON.parse(String(calls[0]!.init.body)) as {
       query: string;
       count: number;
       need_content: boolean;
     };
-    expect(body.query).toBe("DeepSeek V4");
-    expect(body.count).toBe(5);
-    expect(body.need_content).toBe(false);
+    expect(reqBody.query).toBe("DeepSeek V4");
+    expect(reqBody.count).toBe(5);
+    expect(reqBody.need_content).toBe(false);
   });
 
   it("uses searchBaseUrl and searchApiKey, and defaults the URL to DeepSeek when blank", async () => {
@@ -101,7 +116,7 @@ describe("web_search", () => {
     await host.execute(
       "web_search",
       JSON.stringify({ query: "q" }),
-      baseCtx({
+      await baseCtx({
         fetchImpl,
         searchBaseUrl: "https://search.example/v1",
         searchApiKey: "sk-search",
@@ -110,7 +125,7 @@ describe("web_search", () => {
     await host.execute(
       "web_search",
       JSON.stringify({ query: "q" }),
-      baseCtx({ fetchImpl, searchBaseUrl: "  ", searchApiKey: "sk-search" }),
+      await baseCtx({ fetchImpl, searchBaseUrl: "  ", searchApiKey: "sk-search" }),
     );
     expect(calls[0]).toEqual({
       url: "https://search.example/v1/tools/search",
@@ -129,7 +144,7 @@ describe("web_search", () => {
     const r = await host.execute(
       "web_search",
       JSON.stringify({ query: "x" }),
-      baseCtx({ fetchImpl }),
+      await baseCtx({ fetchImpl }),
     );
     expect(r.is_error).toBe(true);
     expect(r.content).toMatch(/429/);
@@ -156,7 +171,7 @@ describe("web_search", () => {
       });
     };
     const host = new ToolHost(createBuiltinTools());
-    const ctx = baseCtx({ fetchImpl });
+    const ctx = await baseCtx({ fetchImpl });
     const [a, b, c] = await Promise.all(
       ["alpha", "fail", "gamma"].map((query) => host.execute("web_search", JSON.stringify({ query }), ctx)),
     );
@@ -183,8 +198,8 @@ describe("web_search", () => {
     const stopped = new AbortController();
     const kept = new AbortController();
     const pending = Promise.all([
-      host.execute("web_search", JSON.stringify({ query: "stop me" }), baseCtx({ fetchImpl, signal: stopped.signal })),
-      host.execute("web_search", JSON.stringify({ query: "keep me" }), baseCtx({ fetchImpl, signal: kept.signal })),
+      host.execute("web_search", JSON.stringify({ query: "stop me" }), await baseCtx({ fetchImpl, signal: stopped.signal })),
+      host.execute("web_search", JSON.stringify({ query: "keep me" }), await baseCtx({ fetchImpl, signal: kept.signal })),
     ]);
     setTimeout(() => stopped.abort(), 10);
     const [s, k] = await pending;
@@ -201,7 +216,7 @@ describe("web_search", () => {
     };
     const host = new ToolHost(createBuiltinTools());
     const long = "字".repeat(200);
-    await host.execute("web_search", JSON.stringify({ query: long }), baseCtx({ fetchImpl }));
+    await host.execute("web_search", JSON.stringify({ query: long }), await baseCtx({ fetchImpl }));
     const body = JSON.parse(sent) as { query: string };
     expect([...body.query].length).toBe(128);
   });

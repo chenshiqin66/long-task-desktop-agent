@@ -1,7 +1,9 @@
 import type { Tool, ToolContext, ToolResult } from "./types.js";
 import { truncateOutput } from "./bash.js";
+import { composeReceipt, persistToolArtifact } from "./toolReceipt.js";
 
 const QUERY_MAX = 128;
+const RECEIPT_TITLES = 3;
 
 /** DeepSeek's search API. Used when searchBaseUrl is blank. Never derived from the chat model's base URL. */
 export const DEFAULT_SEARCH_BASE_URL = "https://api.deepseek.com";
@@ -41,11 +43,18 @@ function formatResults(results: SearchHit[]): string {
     .join("\n\n");
 }
 
+function formatReceiptTitles(results: SearchHit[]): string {
+  return results
+    .slice(0, RECEIPT_TITLES)
+    .map((r, i) => `[${i + 1}] ${r.title ?? "(no title)"}\nURL: ${r.url ?? ""}`)
+    .join("\n\n");
+}
+
 export const webSearchTool: Tool = {
   definition: {
     name: "web_search",
     description:
-      "Search the live web via DeepSeek Search API. Use for current events or facts not in the workspace. Query max 128 characters. After using this tool, you MUST cite sources inline with [n] and end with a 来源 list of [n] [title](url) from the tool results (title is the link; do not print bare URLs).",
+      "Search the live web via DeepSeek Search API. Use for current events or facts not in the workspace. Query max 128 characters. Returns a receipt with 3 titles and URLs plus the workspace-relative path of the saved full results; call read with offset and limit on that path for snippets. After using this tool, you MUST cite sources inline with [n] and end with a 来源 list of [n] [title](url) from the tool results (title is the link; do not print bare URLs).",
     parameters: {
       type: "object",
       properties: {
@@ -125,11 +134,16 @@ export const webSearchTool: Tool = {
       } catch {
         return { content: `Invalid JSON from search API: ${text.slice(0, 200)}`, is_error: true };
       }
-      const formatted = formatResults(Array.isArray(parsed.results) ? parsed.results : []);
-      return {
-        content: truncateOutput(formatted, ctx.maxToolOutputChars),
-        is_error: false,
-      };
+      const hits = Array.isArray(parsed.results) ? parsed.results : [];
+      const formatted = formatResults(hits);
+      if (!hits.length) return { content: formatted, is_error: false };
+      const rel = await persistToolArtifact(ctx, "web_search", formatted);
+      const note = [
+        `Search receipt for "${query}". ${hits.length} results.`,
+        `Full results saved at: ${rel}`,
+        "To read more, call read with offset and limit.",
+      ].join("\n");
+      return { content: composeReceipt(note, formatReceiptTitles(hits), rel), is_error: false };
     } catch (err) {
       if (ctx.signal?.aborted) {
         return { content: "web_search cancelled", is_error: true };
