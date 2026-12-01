@@ -407,6 +407,7 @@ export async function runIsolatedSubagent(opts: {
           skillsRoot: opts.skillsRoot,
           attachedSkillNames: attached,
           sessionId: opts.sessionId,
+          toolCallId: tc.id,
           taskOwner: agentId,
           ...(opts.outputDir ? { writeRoot: opts.outputDir } : {}),
         });

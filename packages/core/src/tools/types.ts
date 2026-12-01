@@ -35,6 +35,8 @@ export interface ToolContext {
   writeRoot?: string;
   /** Session whose task list these tools read. Subagents use the parent session. */
   sessionId?: string;
+  /** Id of the current tool call; used to name the receipt dump file. */
+  toolCallId?: string;
   /**
    * Owner used when claim_task or complete_task omits owner.
    * The parent leaves this unset and is recorded as main. A subagent sets its own id.

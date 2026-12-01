@@ -18,6 +18,7 @@ import {
   type MissingToolResult,
 } from "./repairToolCalls.js";
 import { newId, nowIso } from "../ids.js";
+import { ASK_USER_TEXT_MAX } from "../tools/askUserTool.js";
 
 /** Arguments longer than this are replaced on the outbound copy after a successful write. */
 const TOOL_ARG_OMIT_THRESHOLD = 500;
@@ -130,7 +131,11 @@ export function assembleContext(
   const systemContent = buildSystemContent(opts);
   // Outbound copy only. Disk jsonl stays complete.
   // History is already compacted by prepareContext; do not elide or drop it here.
-  const prepared = elidePriorReadSkills(elideStaleFailedWrites(elideSettledWrites([...opts.history, opts.currentUser])));
+  const prepared = elidePriorReadWindows(
+    elideOversizedAskUserArgs(
+      elidePriorReadSkills(elideStaleFailedWrites(elideSettledWrites([...opts.history, opts.currentUser]))),
+    ),
+  );
   // Repair after joining: orphans may sit at end of history with currentUser after them.
   const repaired = repairToolCallPairs(prepared, (info: MissingToolResult) => ({
     id: newId("msg"),
@@ -225,6 +230,57 @@ function stubFromToolMessage(message: Message): string {
     }
   }
   return readSkillHistoryStub(name, relative);
+}
+
+
+/** Outbound copy only. Huge or invalid ask_user arguments become a short note. */
+export function elideOversizedAskUserArgs(messages: Message[]): Message[] {
+  return messages.map((message) => {
+    if (message.role !== "assistant" || !message.tool_calls?.length) return message;
+    let changed = false;
+    const tool_calls = message.tool_calls.map((call) => {
+      if (call.function.name !== "ask_user") return call;
+      if (call.function.arguments.length <= TOOL_ARG_OMIT_THRESHOLD) return call;
+      changed = true;
+      const chars = call.function.arguments.length;
+      const note = `此处原为 ask_user 的参数，共 ${chars} 字，已从发给模型的副本中省略。这是系统说明，不是你发出的参数，不要照这个格式调用工具。请把问题和选项控制在 ${ASK_USER_TEXT_MAX} 字以内后重问。`;
+      return {
+        ...call,
+        function: { ...call.function, arguments: JSON.stringify({ note }) },
+      };
+    });
+    return changed ? { ...message, tool_calls } : message;
+  });
+}
+
+const NUMBERED_LINE = /^\d+\t/;
+
+/** Keep the receipt header and drop numbered preview lines. */
+export function readReceiptOnly(content: string): string {
+  const lines = content.split(/\r?\n/);
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (NUMBERED_LINE.test(line)) break;
+    kept.push(line);
+  }
+  const header = kept.join("\n").trim();
+  if (header) return header;
+  return "Read receipt. To read more, call read with offset and limit.";
+}
+
+/**
+ * Outbound copy only. After the model has replied, a read result keeps the
+ * receipt and path, not the preview window. Disk jsonl stays complete.
+ */
+export function elidePriorReadWindows(messages: Message[]): Message[] {
+  return messages.map((message, index) => {
+    if (message.role !== "tool" || message.name !== "read") return message;
+    const seen = messages.slice(index + 1).some((later) => later.role === "assistant");
+    if (!seen) return message;
+    const next = readReceiptOnly(message.content);
+    if (next === message.content) return message;
+    return { ...message, content: next };
+  });
 }
 
 /** Outbound copy only. Successful write / edit payloads become path + sizes. */

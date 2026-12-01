@@ -118,7 +118,7 @@ import {
   type ReadThrashDetector,
   type ThrashStop,
 } from "./readThrash.js";
-import { READ_TOOL_NAME } from "../tools/read.js";
+import { READ_TOOL_NAME, isIncompleteReadPreview } from "../tools/read.js";
 import { createPathPolicy, type PathPolicy } from "../pathPolicy.js";
 import {
   SYNTHETIC_INTERRUPTED_TOOL,
@@ -141,7 +141,7 @@ import {
 import { fullyAttachedSkillNames, type SkillBodyAttachment } from "../skills/prompt.js";
 import { AutoAllowGate, type PermissionDecision, type PermissionGate } from "./permission.js";
 import { ClosedAskGate, type AskGate } from "./askGate.js";
-import { ASK_USER_TOOL_NAME, parseAskUserArgs } from "../tools/askUserTool.js";
+import { ASK_USER_TOOL_NAME, parseAskUserArgs, storedToolCallArguments, storedToolCalls } from "../tools/askUserTool.js";
 import { runIsolatedSubagent } from "./subagentRun.js";
 import { MEMORY_RULES } from "../memory/prompt.js";
 import { EMPTY_TURN_MEMORY, snapshotTurnMemory, type RuntimeMemory, type TurnMemory } from "../memory/turn.js";
@@ -169,6 +169,7 @@ Asking the user:
 - An option is what they mean, not a prompt you want them to send you, and not your next step. The selected string comes back unchanged as this tool's result, and you will read it as their choice.
   Bad: "告诉我真实项目路径，我去那里改真正的税率" (you are talking; if they pick it, you answer yourself).
   Good: "就改当前工作区" / "不是这个项目，我另外给你路径" / "先别改代码".
+- Keep the question and all options under 300 characters in total.
 - If the missing fact is not one of a few complete answers (a path, a name, a number you do not already know), leave options empty and let them type it.
 - Do not put other tool calls in the same response as ask_user. Those later calls are skipped.`;
 
@@ -221,6 +222,14 @@ Search:
 - Load a skill by name with skill. Do not guess a path outside the workspace just to read skill text.
 - When a read is truncated, continue from the absolute line number. Do not reread the whole file.`;
 
+const TOOL_RECEIPT_RULES = `
+Tool results:
+- read, web_search, list, and glob return a receipt, not the full body. The receipt names the absolute path of the file on disk.
+- To see more text, call read on that path with offset and limit. Do not call the same search or listing again just to recover the body.
+- read includes a short preview (at most 80 lines) on first delivery; later requests keep only the receipt and path.
+- web_search receipts list 3 titles and URLs plus the saved results path. Cite from those sources as usual; read the saved file if you need a snippet.
+- ask_user questions and options together must stay under 300 characters.`;
+
 const WEB_SEARCH_RULES = `
 Web search citations (mandatory when web_search was used in this turn):
 - Treat each tool result block "[n] title" / "URL: ..." as source n.
@@ -257,6 +266,7 @@ ${IMAGE_RULES}
 ${SUBAGENT_RULES}
 ${TASK_RULES}
 ${MEMORY_RULES}
+${TOOL_RECEIPT_RULES}
 ${WEB_SEARCH_RULES}`;
   }
 
@@ -278,6 +288,7 @@ ${IMAGE_RULES}
 ${SUBAGENT_RULES}
 ${TASK_RULES}
 ${MEMORY_RULES}
+${TOOL_RECEIPT_RULES}
 ${WEB_SEARCH_RULES}`;
 }
 
@@ -1787,7 +1798,7 @@ export class AgentRuntime {
           turn_id,
           role: "assistant",
           content: assistantText,
-          tool_calls: toolCalls.length ? toolCalls : undefined,
+          tool_calls: toolCalls.length ? storedToolCalls(toolCalls) : undefined,
           trace_id: assistantTraceId,
           created_at: nowIso(),
         };
@@ -1803,7 +1814,7 @@ export class AgentRuntime {
             token_usage: usage,
             detail: {
               content: assistantText,
-              tool_calls: toolCalls.length ? toolCalls : undefined,
+              tool_calls: toolCalls.length ? storedToolCalls(toolCalls) : undefined,
               calibrated: usage?.prompt_tokens != null,
             },
           }))
@@ -2608,13 +2619,15 @@ export class AgentRuntime {
     const callTraceId = await this.persistToolCallStart(sessionId, turn_id, tc);
     if (callTraceId === "storage_failed") return "storage_failed";
     const started = Date.now();
-    const result = await this.tools.execute(tc.function.name, tc.function.arguments, this.toolContext(sessionId));
+    const result = await this.tools.execute(tc.function.name, tc.function.arguments, this.toolContext(sessionId, tc.id));
     if (pre.key && pre.fullRead !== undefined) {
       const { note } = this.readGuard.afterResult({
         key: pre.key,
         callId: tc.id,
         fullRead: pre.fullRead,
-        estimatedTokens: estimateTextTokens(result.content),
+        estimatedTokens: isIncompleteReadPreview(result.content)
+          ? (this.turnLimits?.toolResultKeepTokens ?? 0) + 1
+          : estimateTextTokens(result.content),
         keepTokens: this.turnLimits?.toolResultKeepTokens ?? 0,
         isError: result.is_error,
         step,
@@ -2856,7 +2869,7 @@ export class AgentRuntime {
     }
   }
 
-  private toolContext(sessionId: string): ToolContext {
+  private toolContext(sessionId: string, toolCallId?: string): ToolContext {
     return {
       workspacePath: this.workspacePath,
       pathPolicy: this.pathPolicy,
@@ -2872,6 +2885,7 @@ export class AgentRuntime {
       attachedSkillNames: fullyAttachedSkillNames(this.skillBodies),
       blockedOutputDirs: [...this.batchOutputDirs, ...this.deferredOutputDirs],
       sessionId,
+      toolCallId,
       memory: this.memory?.store,
     };
   }
@@ -2940,7 +2954,7 @@ export class AgentRuntime {
           return { result: repeat, duration: 0, kind: "duplicate" as const };
         }
         const started = Date.now();
-        const result = await this.tools.execute(tc.function.name, tc.function.arguments, this.toolContext(sessionId));
+        const result = await this.tools.execute(tc.function.name, tc.function.arguments, this.toolContext(sessionId, tc.id));
         return { result, duration: Date.now() - started, kind: "ran" as const };
       }),
     );
@@ -2967,7 +2981,9 @@ export class AgentRuntime {
             key: pre.key,
             callId: tc.id,
             fullRead: pre.fullRead,
-            estimatedTokens: estimateTextTokens(result.content),
+            estimatedTokens: isIncompleteReadPreview(result.content)
+          ? (this.turnLimits?.toolResultKeepTokens ?? 0) + 1
+          : estimateTextTokens(result.content),
             keepTokens: this.turnLimits?.toolResultKeepTokens ?? 0,
             isError: result.is_error,
             step,
@@ -3101,7 +3117,7 @@ export class AgentRuntime {
         detail: {
           tool: tc.function.name,
           tool_call_id: tc.id,
-          arguments: tc.function.arguments,
+          arguments: storedToolCallArguments(tc.function.name, tc.function.arguments),
         },
       }))
     ) {
@@ -3133,7 +3149,7 @@ export class AgentRuntime {
       role: "tool",
       name: tc.function.name,
       tool_call_id: tc.id,
-      tool_call_arguments: tc.function.arguments,
+      tool_call_arguments: storedToolCallArguments(tc.function.name, tc.function.arguments),
       content: result.content,
       is_error: result.is_error,
       trace_id: traceId,
@@ -3151,7 +3167,7 @@ export class AgentRuntime {
         detail: {
           tool: tc.function.name,
           tool_call_id: tc.id,
-          arguments: tc.function.arguments,
+          arguments: storedToolCallArguments(tc.function.name, tc.function.arguments),
           content: result.content,
           is_error: result.is_error,
           ...detail,
@@ -3192,7 +3208,7 @@ export class AgentRuntime {
           role: "tool",
           name: info.name,
           tool_call_id: info.tool_call_id,
-          tool_call_arguments: info.arguments,
+          tool_call_arguments: storedToolCallArguments(info.name, info.arguments),
           content: SYNTHETIC_INTERRUPTED_TOOL,
           is_error: true,
           created_at: nowIso(),
@@ -3219,7 +3235,7 @@ export class AgentRuntime {
           role: "tool",
           name: tc.function.name,
           tool_call_id: tc.id,
-          tool_call_arguments: tc.function.arguments,
+          tool_call_arguments: storedToolCallArguments(tc.function.name, tc.function.arguments),
           content,
           is_error: true,
           created_at: nowIso(),
@@ -3253,7 +3269,7 @@ export class AgentRuntime {
         role: "tool",
         name: tc.function.name,
         tool_call_id: tc.id,
-        tool_call_arguments: tc.function.arguments,
+        tool_call_arguments: storedToolCallArguments(tc.function.name, tc.function.arguments),
         content,
         is_error: true,
         trace_id: traceId,
@@ -3271,7 +3287,7 @@ export class AgentRuntime {
           detail: {
             tool: tc.function.name,
             tool_call_id: tc.id,
-            arguments: tc.function.arguments,
+            arguments: storedToolCallArguments(tc.function.name, tc.function.arguments),
             content,
             is_error: true,
             ...detail,
