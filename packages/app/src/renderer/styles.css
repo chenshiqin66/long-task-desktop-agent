@@ -111,6 +111,7 @@ pre.md-code::-webkit-scrollbar-thumb:hover,
 #main.is-scrollbar-off pre::-webkit-scrollbar-thumb,
 #main.is-scrollbar-off .permission-dock::-webkit-scrollbar-thumb,
 #main.is-scrollbar-off .permission-body::-webkit-scrollbar-thumb,
+#main.is-scrollbar-off .ask-body::-webkit-scrollbar-thumb,
 #main.is-scrollbar-off .skills-page::-webkit-scrollbar-thumb,
 #main.is-scrollbar-off textarea::-webkit-scrollbar-thumb,
 #explain-pane.is-scrollbar-off .messages::-webkit-scrollbar-thumb,
@@ -127,6 +128,7 @@ pre.md-code::-webkit-scrollbar-thumb:hover,
 #main.is-scrollbar-off pre::-webkit-scrollbar-thumb:hover,
 #main.is-scrollbar-off .permission-dock::-webkit-scrollbar-thumb:hover,
 #main.is-scrollbar-off .permission-body::-webkit-scrollbar-thumb:hover,
+#main.is-scrollbar-off .ask-body::-webkit-scrollbar-thumb:hover,
 #main.is-scrollbar-off .skills-page::-webkit-scrollbar-thumb:hover,
 #main.is-scrollbar-off textarea::-webkit-scrollbar-thumb:hover,
 #explain-pane.is-scrollbar-off .messages::-webkit-scrollbar-thumb:hover,
@@ -3879,6 +3881,7 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
   min-height: 0;
   pointer-events: auto;
   background: transparent;
+  overscroll-behavior: contain;
 }
 
 .permission-card {
@@ -3973,15 +3976,21 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
+  max-height: min(240px, 32vh);
   padding: 12px 14px;
   border-radius: var(--radius);
   border: 1px solid color-mix(in srgb, var(--teal) 35%, var(--line));
   background: #fff;
   box-shadow: var(--shadow-soft);
+  overflow: hidden;
+  isolation: isolate;
+  overscroll-behavior: contain;
 }
 
 .ask-head {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -4002,6 +4011,7 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
 
 .ask-preview {
   display: none;
+  flex-shrink: 0;
   min-width: 0;
   margin: 0;
   font-family: var(--font-ui);
@@ -4016,8 +4026,20 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
   display: block;
 }
 
-.ask-card.is-folded .ask-body {
+.ask-card.is-folded .ask-body,
+.ask-card.is-folded .ask-row {
   display: none;
+}
+
+.ask-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .ask-title {
@@ -4057,6 +4079,7 @@ body:has(.workbench-sheet.is-menu-hidden:not([hidden]) .workbench-stage[data-pag
 
 .ask-row {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
