@@ -269,22 +269,22 @@ export function elideOversizedAskUserArgs(messages: Message[]): Message[] {
 
 const NUMBERED_LINE = /^\d+\t/;
 
-/** Keep the receipt header and drop numbered preview lines. */
+/** Keep the path header and any rounds note; drop numbered preview lines. Body may precede the header. */
 export function readReceiptOnly(content: string): string {
   const lines = content.split(/\r?\n/);
   const kept: string[] = [];
   for (const line of lines) {
-    if (NUMBERED_LINE.test(line)) break;
+    if (NUMBERED_LINE.test(line)) continue;
     kept.push(line);
   }
   const header = kept.join("\n").trim();
   if (header) return header;
-  return "Read receipt. To read more, call read with offset and limit.";
+  return "Read: path header only. To read more, call read with offset and limit.";
 }
 
 /**
  * Outbound copy only. After the model has replied, a read result keeps the
- * receipt and path, not the preview window. Disk jsonl stays complete.
+ * path header and any rounds note, not the preview window. Disk jsonl stays complete.
  */
 export function elidePriorReadWindows(messages: Message[]): Message[] {
   return messages.map((message, index) => {

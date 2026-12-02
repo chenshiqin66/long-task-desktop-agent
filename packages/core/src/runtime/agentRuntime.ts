@@ -230,9 +230,9 @@ Search:
 
 const TOOL_RECEIPT_RULES = `
 Tool results:
-- read, web_search, list, and glob return a receipt, not the full body. The receipt names the absolute path of the file on disk.
+- The first read result already includes a preview of at most 80 lines (and at most 8000 characters of preview text). Numbered lines are file body; do not reread that same range when you can see them, and do not treat the path header as a receipt-only result. Use offset only when the result is just a path/line header, or when it names a continue offset. Later requests may keep only the path and line counts; that is not a reason to reread a range you already saw.
+- web_search, list, and glob return a receipt, not the full body. The receipt names the absolute path of the file on disk.
 - To see more text, call read on that path with offset and limit. Do not call the same search or listing again just to recover the body.
-- read includes a short preview (at most 80 lines, and at most 8000 characters of preview text) on first delivery; later requests keep only the receipt and path.
 - web_search receipts list 3 titles and URLs plus the saved results path. Cite from those sources as usual; read the saved file if you need a snippet.
 - ask_user questions and options together must stay under 300 characters.`;
 

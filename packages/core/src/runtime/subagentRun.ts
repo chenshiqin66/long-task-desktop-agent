@@ -349,7 +349,7 @@ export async function runIsolatedSubagent(opts: {
           ...(opts.outputDir ? { writeRoot: opts.outputDir } : {}),
         });
         const result = {
-          content: `${toolRoundsNote(steps, toolRounds)}\n\n${executed.content}`,
+          content: `${executed.content}\n\n${toolRoundsNote(steps, toolRounds)}`,
           is_error: executed.is_error,
         };
         opts.onTool?.({

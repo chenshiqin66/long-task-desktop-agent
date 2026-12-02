@@ -42,13 +42,13 @@ export function subagentToolRounds(type: SubagentType, parentMaxSteps: number): 
   return Math.min(Math.max(0, Math.floor(parentMaxSteps)), own);
 }
 
-/** Prefix on each subagent tool result. Kept at the front so context trimming does not drop it. */
+/** Note appended after each subagent tool result. */
 export function toolRoundsNote(used: number, cap: number): string {
   const left = Math.max(0, cap - used);
   if (left === 0) {
     return `Tool rounds left: 0 of ${cap}. Do not call tools again. Reply with the result.`;
   }
-  return `Tool rounds left: ${left} of ${cap}. Put the remaining reads and searches in one response.`;
+  return `Tool rounds left: ${left} of ${cap}. Further calls are optional; do not reread a range already shown.`;
 }
 
 export function toolsForSubagent(type: SubagentType): readonly string[] {
@@ -180,7 +180,7 @@ Use the paths and the question in the task. Do not search the whole workspace wh
 Call grep once for a path: set path, and put every known term in one call. Use glob to locate files by name.
 If the task omits the file, the question, or what finished looks like, say what is missing and stop. Do not guess.
 In the final message, name paths, line numbers, and the facts the parent needs. Do not paste whole files.
-read, list, and glob may return a receipt with an absolute path instead of the full body. To see more text, call read on that path with offset and limit.
+The first read result already includes a preview of at most 80 lines. If you can see numbered lines, do not reread that same range because of a title or header. If a later turn keeps only the path and line counts for a range you already read in full, do not read that range again. read, list, and glob may return a receipt with an absolute path instead of the full body. To see more text, call read on that path with offset and limit.
 When the task is done, or no rounds remain, stop calling tools.
 You share this session's task list. You may call task_list, task_get, claim_task, and complete_task. Omit owner. You cannot create, edit, or delete tasks, and you cannot message another subagent. A task assigned to you is already claimed as you. Call complete_task for it when the work is finished.
 Do not generate pictures for the user to view, and do not convert files into raster images or search the machine for converters.`;
@@ -197,7 +197,7 @@ ${outputDir}
 You have ${toolRounds} tool rounds. One response that calls tools is one round.
 Use write and edit for those files. Do not use a shell. Do not call a tool whose name starts with mcp__. Do not ask the user. Do not write anywhere else.
 Read only the paths the task names. Call grep with path and every known term in one call. Use glob to locate files by name.
-read, list, and glob may return a receipt with an absolute path instead of the full body. To see more text, call read on that path with offset and limit.
+The first read result already includes a preview of at most 80 lines. If you can see numbered lines, do not reread that same range because of a title or header. If a later turn keeps only the path and line counts for a range you already read in full, do not read that range again. read, list, and glob may return a receipt with an absolute path instead of the full body. To see more text, call read on that path with offset and limit.
 If the task tells you to fix or extend something without the fault, the behavior to produce, and how the parent will check it, do not invent a broader change. Say what was missing.
 The parent agent cannot see your tool results. Your last message is a short receipt: the paths you wrote, roughly how long each file is, the section titles, and anything you did not finish.
 Do not paste the document body into that receipt.

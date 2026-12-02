@@ -151,6 +151,8 @@ describe("subagent definitions", () => {
     expect(subagentToolRounds("explore", 3)).toBe(3);
     expect(subagentToolRounds("worker", 0)).toBe(0);
     expect(toolRoundsNote(1, 8)).toContain("Tool rounds left: 7 of 8");
+    expect(toolRoundsNote(1, 8)).toContain("Further calls are optional");
+    expect(toolRoundsNote(1, 8)).not.toContain("Put the remaining reads and searches in one response");
     expect(toolRoundsNote(8, 8)).toContain("Do not call tools again");
   });
 });

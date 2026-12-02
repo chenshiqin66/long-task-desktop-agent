@@ -51,6 +51,9 @@ describe("read receipts", () => {
     expect(r.content).toContain("80\tline-80");
     expect(r.content).not.toContain("81\tline-81");
     expect(r.content).not.toContain("line-200");
+    expect(r.content.startsWith("1\tline-1")).toBe(true);
+    expect(r.content).toContain(`Read: a.txt（上方是 1–80/200 行预览，往后看用 offset）`);
+    expect(r.content).not.toMatch(/Read receipt/i);
   });
 
   it("still includes the current range preview when paging with offset", async () => {
@@ -72,6 +75,9 @@ describe("read receipts", () => {
     expect(r.content).toContain("20\tshort-20");
     expect(r.content).toContain("a.txt");
     expect(r.content).not.toContain(c.workspacePath);
+    expect(r.content.startsWith("1\tshort-1")).toBe(true);
+    expect(r.content).toContain(`Read: a.txt（1–20/20，已完整）`);
+    expect(r.content).not.toMatch(/Read receipt/i);
   });
 
 
@@ -93,18 +99,21 @@ describe("read receipts", () => {
 
   it("caps the receipt header at 500 characters without shrinking the preview body", () => {
     const path = `.agent/${"p".repeat(600)}.txt`;
-    const header = clampReceiptNote(`Read receipt: ${path} (100 lines)\nTo read more, call read with offset and limit.`, path);
+    const header = clampReceiptNote(`Read: ${path}（上方是 1–80/100 行预览，往后看用 offset）\nTo read more, call read with offset and limit.`, path);
     expect(header.length).toBeLessThanOrEqual(RECEIPT_NOTE_MAX);
     expect(header).toMatch(/Full content/i);
   });
 
   it("keeps the preview on the first outbound request, then leaves only the receipt after the model replies", () => {
     const preview = [
-      "Read receipt: a.txt (100 lines)",
-      "Shown lines 1-80. To read more, call read with offset and limit (e.g. offset=81).",
       "1\tfirst",
       "2\tsecond",
       "80\tlast-preview",
+      "Read: a.txt（上方是 1–80/100 行预览，往后看用 offset）",
+      "returned absolute lines 1-80 of 100 lines; continue offset=81",
+      "To read more, call read with offset and limit (e.g. offset=81).",
+      "",
+      "Tool rounds left: 7 of 8. Further calls are optional; do not reread a range already shown.",
     ].join("\n");
     const call: ToolCall = {
       id: "call_read",
@@ -147,6 +156,7 @@ describe("read receipts", () => {
     const stub = String(later.messages.find((m) => m.tool_call_id === "call_read")?.content ?? "");
     expect(stub).toContain("a.txt");
     expect(stub).toMatch(/offset/i);
+    expect(stub).toContain("Tool rounds left: 7 of 8");
     expect(stub).not.toContain("1\tfirst");
     expect(stub).not.toContain("80\tlast-preview");
     expect(tool.content).toBe(preview);
