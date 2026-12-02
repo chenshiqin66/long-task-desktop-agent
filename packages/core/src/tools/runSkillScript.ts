@@ -4,6 +4,7 @@ import { extname } from "node:path";
 import { resolveInstalledSkillPath } from "../skills/installedSkills.js";
 import { forceKillChild, truncateOutput } from "./bash.js";
 import type { Tool, ToolContext, ToolResult } from "./types.js";
+import { persistLongToolResult } from "./toolReceipt.js";
 
 export const RUN_SKILL_SCRIPT_TOOL_NAME = "run_skill_script";
 
@@ -21,7 +22,7 @@ export const runSkillScriptTool: Tool = {
   definition: {
     name: RUN_SKILL_SCRIPT_TOOL_NAME,
     description:
-      "Run one installed skill script. Pass the skill name, a path relative to that skill directory, and an args array of strings. The host runs python or node on that file with the workspace as the working directory. Do not pass a shell command. Do not use shell to read or run skill files.",
+      "Run one installed skill script. Pass the skill name, a path relative to that skill directory, and an args array of strings. The host runs python or node on that file with the workspace as the working directory. Do not pass a shell command. Do not use shell to read or run skill files. When the captured output is longer than 2000 characters, that capture is saved on disk and this tool returns a receipt with a workspace-relative path; call read with offset and limit to see more. Capture itself stops at the tool output limit (default 20,000 characters); if that limit is hit, the saved file is the truncated capture, not the process's complete output.",
     parameters: {
       type: "object",
       properties: {
@@ -57,7 +58,8 @@ export const runSkillScriptTool: Tool = {
         is_error: true,
       };
     }
-    return runInterpreter(interpreter, resolved.path, parsed.args, ctx);
+    const result = await runInterpreter(interpreter, resolved.path, parsed.args, ctx);
+    return persistLongToolResult(ctx, RUN_SKILL_SCRIPT_TOOL_NAME, result);
   },
 };
 

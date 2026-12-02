@@ -10,7 +10,7 @@ import type { VideoCreateMode, VideoRatio, VideoResolution } from "./videoGenera
 import type { SpeechFormat } from "./volcSpeech.js";
 
 export interface LlmStreamChunk {
-  type: "text" | "tool_call_delta" | "usage" | "warning" | "error";
+  type: "text" | "reasoning" | "tool_call_delta" | "usage" | "warning" | "error";
   text?: string;
   tool_call?: ToolCall;
   usage?: {

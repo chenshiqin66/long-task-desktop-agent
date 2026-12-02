@@ -34,6 +34,8 @@ import {
   type SubagentType,
 } from "../tools/agentTool.js";
 import { ToolHost } from "../tools/host.js";
+import { argumentsForStorage, ensureWriteArgPersisted, toolCallForExecution, toolCallsForStorage } from "../tools/toolArgs.js";
+import { pathFromWriteArguments, retryFailedWrite } from "../tools/writeRetry.js";
 import type { ToolResult } from "../tools/types.js";
 import { SubagentStore, subagentDir, processStartId, type SubagentMeta } from "../store/subagentStore.js";
 
@@ -272,13 +274,16 @@ export async function runIsolatedSubagent(opts: {
         );
       }
 
+      const storedCalls = toolCalls.length
+        ? await toolCallsForStorage({ workspacePath: opts.workspacePath, sessionId: opts.sessionId }, toolCalls)
+        : undefined;
       const assistant: Message = {
         id: newId("msg"),
         session_id: opts.sessionId,
         turn_id: turnId,
         role: "assistant",
         content: assistantText,
-        tool_calls: toolCalls.length ? toolCalls : undefined,
+        tool_calls: storedCalls,
         created_at: nowIso(),
       };
       messages.push(assistant);
@@ -311,7 +316,7 @@ export async function runIsolatedSubagent(opts: {
             role: "tool",
             name: tc.function.name,
             tool_call_id: tc.id,
-            tool_call_arguments: tc.function.arguments,
+            tool_call_arguments: await argumentsForStorage({ workspacePath: opts.workspacePath, sessionId: opts.sessionId, toolCallId: tc.id }, tc.function.name, tc.function.arguments),
             content: `Skipped: reached max tool steps (${toolRounds}).`,
             is_error: true,
             created_at: nowIso(),
@@ -332,7 +337,7 @@ export async function runIsolatedSubagent(opts: {
           });
         }
         opts.onTool?.({ type: "tool_call", tool_call: tc });
-        const executed = await opts.tools.execute(tc.function.name, tc.function.arguments, {
+        const toolCtx = {
           workspacePath: opts.workspacePath,
           signal: opts.signal,
           bashTimeoutMs: opts.config.bashTimeoutMs,
@@ -347,7 +352,34 @@ export async function runIsolatedSubagent(opts: {
           toolCallId: tc.id,
           taskOwner: agentId,
           ...(opts.outputDir ? { writeRoot: opts.outputDir } : {}),
-        });
+        };
+        const prepared = await toolCallForExecution(
+          { workspacePath: opts.workspacePath, sessionId: opts.sessionId },
+          tc,
+        );
+        const execCall = prepared.ok ? prepared.call : tc;
+        if (prepared.ok && execCall.function.name === "write") {
+          await ensureWriteArgPersisted(
+            { workspacePath: opts.workspacePath, sessionId: opts.sessionId, toolCallId: execCall.id },
+            execCall.function.arguments,
+          );
+        }
+        let executed = prepared.ok
+          ? await opts.tools.execute(execCall.function.name, execCall.function.arguments, toolCtx)
+          : { content: prepared.error, is_error: true };
+        if (prepared.ok && execCall.function.name === "write" && executed.is_error) {
+          executed = (
+            await retryFailedWrite({
+              workspacePath: opts.workspacePath,
+              sessionId: opts.sessionId,
+              toolCallId: execCall.id,
+              path: pathFromWriteArguments(execCall.function.arguments),
+              firstResult: executed,
+              execute: (argsJson) => opts.tools.execute("write", argsJson, toolCtx),
+              signal: opts.signal,
+            })
+          ).result;
+        }
         const result = {
           content: `${executed.content}\n\n${toolRoundsNote(steps, toolRounds)}`,
           is_error: executed.is_error,
@@ -364,9 +396,9 @@ export async function runIsolatedSubagent(opts: {
           session_id: opts.sessionId,
           turn_id: turnId,
           role: "tool",
-          name: tc.function.name,
-          tool_call_id: tc.id,
-          tool_call_arguments: tc.function.arguments,
+          name: execCall.function.name,
+          tool_call_id: execCall.id,
+          tool_call_arguments: await argumentsForStorage({ workspacePath: opts.workspacePath, sessionId: opts.sessionId, toolCallId: execCall.id }, execCall.function.name, execCall.function.arguments),
           content: result.content,
           is_error: result.is_error,
           created_at: nowIso(),

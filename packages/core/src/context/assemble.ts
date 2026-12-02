@@ -19,9 +19,7 @@ import {
 } from "./repairToolCalls.js";
 import { newId, nowIso } from "../ids.js";
 import { ASK_USER_TEXT_MAX } from "../tools/askUserTool.js";
-
-/** Arguments longer than this are replaced on the outbound copy after the tool has returned. */
-const TOOL_ARG_OMIT_THRESHOLD = 500;
+import { TOOL_ARG_OMIT_THRESHOLD } from "../tools/toolArgs.js";
 
 /**
  * Token limits the runtime may still pass in. Assembly no longer compresses
@@ -165,6 +163,20 @@ function toolWriteSucceeded(m: Message): boolean {
   return /^Wrote \d+ (chars|bytes)/.test(m.content) || /^Updated /.test(m.content);
 }
 
+function hasSourceRef(tc: ToolCall): boolean {
+  try {
+    const parsed = JSON.parse(tc.function.arguments) as unknown;
+    return Boolean(
+      parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        "source_ref" in (parsed as Record<string, unknown>),
+    );
+  } catch {
+    return false;
+  }
+}
+
 function argStub(note: string, tc: ToolCall): ToolCall {
   return {
     ...tc,
@@ -177,6 +189,7 @@ function genericArgNote(name: string, chars: number): string {
 }
 
 function shrinkAskUserCall(tc: ToolCall): ToolCall {
+  if (hasSourceRef(tc)) return tc;
   if (tc.function.arguments.length <= TOOL_ARG_OMIT_THRESHOLD) return tc;
   const chars = tc.function.arguments.length;
   const note = `此处原为 ask_user 的参数，共 ${chars} 字，已从发给模型的副本中省略。这是系统说明，不是你发出的参数，不要照这个格式调用工具。请把问题和选项控制在 ${ASK_USER_TEXT_MAX} 字以内后重问。`;
@@ -210,6 +223,7 @@ function shrinkGenericCall(tc: ToolCall): ToolCall {
 }
 
 function shrinkReturnedCall(tc: ToolCall, failed: boolean): ToolCall {
+  if (hasSourceRef(tc)) return tc;
   if (tc.function.name === "ask_user") return shrinkAskUserCall(tc);
   if (tc.function.name === "write" || tc.function.name === "edit") {
     return shrinkWriteCall(tc, failed ? "failed" : "succeeded");
@@ -309,7 +323,8 @@ export function elideStaleFailedWrites(messages: Message[]): Message[] {
 
 /**
  * Outbound copy only. Once a tool call has a result (success or failure),
- * arguments over the threshold become a short note. ask_user is also stubbed
+ * arguments over the threshold become a short note, except when the stored
+ * arguments already contain a source_ref. ask_user is also stubbed
  * when the raw arguments are already oversized, even before a result arrives.
  * Disk jsonl stays complete.
  */

@@ -1,12 +1,12 @@
 import { execFile, type ExecFileException } from "node:child_process";
 import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, relative, resolve, sep } from "node:path";
-import { estimateTextTokens } from "../context/tokenBudget.js";
 import { createPathPolicy, type PathPolicy } from "../pathPolicy.js";
 import { isPathInside } from "../pathSandbox.js";
 import { matchGlob, SEARCH_SKIP_DIRS } from "./glob.js";
 import { buildRgArgs, parseRgOutput } from "./grepRg.js";
 import type { Tool, ToolContext, ToolResult } from "./types.js";
+import { persistLongToolResult } from "./toolReceipt.js";
 
 export const GREP_TOOL_NAME = "grep";
 export const GREP_RESULT_MAX_TOKENS = 6_000;
@@ -23,7 +23,6 @@ const MAX_LINE_CHARS = 500;
 const MAX_FILE_BYTES = 1024 * 1024;
 const SNIFF_BYTES = 8 * 1024;
 const MAX_CONTEXT = 5;
-const TOKEN_TRUNCATE_HINT = "... truncated; use offset or narrow pattern";
 const MORE_MATCHES_HINT = "... more matches exist";
 
 function policyOf(ctx: ToolContext): PathPolicy {
@@ -156,32 +155,6 @@ function renderBlocks(blocks: Block[], fileLines: Map<string, string[]>): string
   return out;
 }
 
-function truncateCompleteBlocks(lines: string[], maxTokens: number): { lines: string[]; truncated: boolean } {
-  const groups: string[][] = [];
-  let current: string[] = [];
-  for (const line of lines) {
-    if (line === "--") {
-      groups.push(current);
-      current = [];
-    } else {
-      current.push(line);
-    }
-  }
-  groups.push(current);
-
-  const kept: string[] = [];
-  for (let i = 0; i < groups.length; i++) {
-    const chunk = i === 0 ? groups[i]! : ["--", ...groups[i]!];
-    const candidate = [...kept, ...chunk].join("\n");
-    if (estimateTextTokens(candidate) > maxTokens) {
-      return { lines: kept, truncated: true };
-    }
-    kept.push(...chunk);
-  }
-  return { lines: kept, truncated: false };
-}
-
-
 let rgVersionCheck: Promise<boolean> | undefined;
 
 function detectRg(): Promise<boolean> {
@@ -291,7 +264,7 @@ export const grepTool: Tool = {
   definition: {
     name: GREP_TOOL_NAME,
     description:
-      "Search file contents under a workspace or additional root and return path:line hits. Default is literal, case-sensitive match. Optional regex, context lines, include/exclude globs, and offset pagination. Skip ignored directories, binaries, and files larger than 1MB.",
+      "Search file contents under a workspace or additional root and return path:line hits. Default is literal, case-sensitive match. Optional regex, context lines, include/exclude globs, and offset pagination. Skip ignored directories, binaries, and files larger than 1MB. When the result is longer than 2000 characters, the full output is saved on disk and this tool returns a receipt with that workspace-relative path; call read with offset and limit to see more.",
     parameters: {
       type: "object",
       properties: {
@@ -444,11 +417,9 @@ export const grepTool: Tool = {
       const more = sliced.length > shown.length;
       const lines =
         outputMode === "count" ? shown.map((path) => `${path}:${counts.get(path) ?? 0}`) : shown;
-      const truncated = truncateCompleteBlocks(lines, GREP_RESULT_MAX_TOKENS);
-      const out = [...truncated.lines];
-      if (truncated.truncated) out.push(TOKEN_TRUNCATE_HINT);
-      if (more || truncated.truncated) out.push(MORE_MATCHES_HINT);
-      return { content: out.join("\n"), is_error: false };
+      const out = [...lines];
+      if (more) out.push(MORE_MATCHES_HINT);
+      return persistLongToolResult(ctx, GREP_TOOL_NAME, { content: out.join("\n"), is_error: false });
     }
 
     const sliced = hits.slice(offset);
@@ -456,10 +427,8 @@ export const grepTool: Tool = {
     const more = sliced.length > shown.length;
     const blocks = mergeBlocks(shown, contextLines, fileLines);
     const rendered = renderBlocks(blocks, fileLines);
-    const truncated = truncateCompleteBlocks(rendered, GREP_RESULT_MAX_TOKENS);
-    const out = [...truncated.lines];
-    if (truncated.truncated) out.push(TOKEN_TRUNCATE_HINT);
-    if (more || truncated.truncated) out.push(MORE_MATCHES_HINT);
-    return { content: out.join("\n"), is_error: false };
+    const out = [...rendered];
+    if (more) out.push(MORE_MATCHES_HINT);
+    return persistLongToolResult(ctx, GREP_TOOL_NAME, { content: out.join("\n"), is_error: false });
   },
 };

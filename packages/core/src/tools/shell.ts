@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import { createPathPolicy, type PathPolicy } from "../pathPolicy.js";
 import { platformShellKind, runShellCommand, type ShellKind } from "./bash.js";
 import type { Tool, ToolContext, ToolResult } from "./types.js";
+import { persistLongToolResult } from "./toolReceipt.js";
 
 export const SHELL_TOOL_NAME = "shell";
 
@@ -19,7 +20,7 @@ export const shellTool: Tool = {
   definition: {
     name: SHELL_TOOL_NAME,
     description:
-      "Run a command with PowerShell on Windows or bash on other platforms. cwd defaults to the workspace and must resolve to a writable root. The command string is not inspected for paths, and this tool does not provide a filesystem sandbox.",
+      "Run a command with PowerShell on Windows or bash on other platforms. cwd defaults to the workspace and must resolve to a writable root. The command string is not inspected for paths, and this tool does not provide a filesystem sandbox. When the captured output is longer than 2000 characters, that capture is saved on disk and this tool returns a receipt with a workspace-relative path; call read with offset and limit to see more. Capture itself stops at the tool output limit (default 20,000 characters); if that limit is hit, the saved file is the truncated capture, not the process's complete output.",
     parameters: {
       type: "object",
       properties: {
@@ -64,9 +65,10 @@ export const shellTool: Tool = {
         ? Math.floor(args.timeout)
         : ctx.bashTimeoutMs;
 
-    return runShellCommand(kind as ShellKind, command, resolved.real, timeout, {
+    const result = await runShellCommand(kind as ShellKind, command, resolved.real, timeout, {
       maxOutputChars: ctx.maxToolOutputChars,
       signal: ctx.signal,
     });
+    return persistLongToolResult(ctx, SHELL_TOOL_NAME, result);
   },
 };

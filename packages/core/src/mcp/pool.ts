@@ -1,4 +1,4 @@
-import { truncateOutput } from "../tools/bash.js";
+import { persistLongToolResult } from "../tools/toolReceipt.js";
 import type { Tool, ToolContext, ToolResult } from "../tools/types.js";
 import { exposeToolName } from "./names.js";
 import { openMcpSession, type OpenedMcp } from "./connect.js";
@@ -365,12 +365,13 @@ export class McpPool implements McpToolSource {
         description: `[MCP ${server}] ${text}`,
         parameters,
       },
-      execute: (args, ctx) => this.execute(server, remote, args, ctx),
+      execute: (args, ctx) => this.execute(server, exposed, remote, args, ctx),
     };
   }
 
   private async execute(
     server: string,
+    exposed: string,
     remote: string,
     args: Record<string, unknown>,
     ctx: ToolContext,
@@ -381,10 +382,8 @@ export class McpPool implements McpToolSource {
       return { content: `MCP server ${server} 未连接`, is_error: true };
     }
     const result = await slot.opened.call(remote, args, ctx.signal, ctx.bashTimeoutMs);
-    return {
-      content: truncateOutput(redactSecrets(result.text, secretsOf(config)), ctx.maxToolOutputChars),
-      is_error: result.isError,
-    };
+    const content = redactSecrets(result.text, secretsOf(config));
+    return persistLongToolResult(ctx, exposed, { content, is_error: result.isError });
   }
 
   private emit(): void {

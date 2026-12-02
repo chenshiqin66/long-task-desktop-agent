@@ -2,6 +2,27 @@ import { describe, it, expect } from "vitest";
 import { OpenAICompatibleProvider } from "../src/provider/openaiCompatible.js";
 
 describe("OpenAICompatibleProvider", () => {
+
+
+async function collect(sse: string) {
+  const fetchImpl: typeof fetch = async () =>
+    new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  const p = new OpenAICompatibleProvider({
+    baseUrl: "https://example.com/v1",
+    apiKey: "sk-test",
+    fetchImpl,
+  });
+  const chunks = [];
+  for await (const c of p.chatStream({
+    messages: [{ role: "user", content: "x" }],
+    tools: [],
+    model: "m",
+  })) {
+    chunks.push(c);
+  }
+  return chunks;
+}
+
   it("parses SSE text deltas", async () => {
     const sse =
       `data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n` +
@@ -414,6 +435,49 @@ describe("OpenAICompatibleProvider", () => {
       fetchImpl,
     });
     await expect(p.generateImage({ model: "draw", prompt: "x", signal: ac.signal })).rejects.toBe(abortErr);
+  });
+
+
+  it("parses streamed reasoning_content before text", async () => {
+    const sse =
+      `data: {"choices":[{"delta":{"reasoning_content":"why "}}]}\n\n` +
+      `data: {"choices":[{"delta":{"reasoning_content":"now"}}]}\n\n` +
+      `data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n` +
+      `data: [DONE]\n\n`;
+    const chunks = await collect(sse);
+    expect(chunks.filter((c) => c.type === "reasoning").map((c) => c.text).join("")).toBe("why now");
+    expect(chunks.filter((c) => c.type === "text").map((c) => c.text).join("")).toBe("Hi");
+  });
+
+  it("parses reasoning and thinking delta fields", async () => {
+    const reasoning = await collect(
+      `data: {"choices":[{"delta":{"reasoning":"plan"}}]}\n\n` + `data: [DONE]\n\n`,
+    );
+    expect(reasoning.some((c) => c.type === "reasoning" && c.text === "plan")).toBe(true);
+    const thinking = await collect(
+      `data: {"choices":[{"delta":{"thinking":"hmm"}}]}\n\n` + `data: [DONE]\n\n`,
+    );
+    expect(thinking.some((c) => c.type === "reasoning" && c.text === "hmm")).toBe(true);
+  });
+
+  it("uses final message reasoning when no delta reasoning was streamed", async () => {
+    const chunks = await collect(
+      `data: {"choices":[{"delta":{},"message":{"reasoning_content":"full think"}}]}\n\n` +
+        `data: {"usage":{"prompt_tokens":1,"completion_tokens":2,"completion_tokens_details":{"reasoning_tokens":9}}}\n\n` +
+        `data: [DONE]\n\n`,
+    );
+    const reasoning = chunks.filter((c) => c.type === "reasoning");
+    expect(reasoning).toHaveLength(1);
+    expect(reasoning[0]?.text).toBe("full think");
+  });
+
+  it("does not repeat a final message reasoning after streamed deltas", async () => {
+    const chunks = await collect(
+      `data: {"choices":[{"delta":{"reasoning_content":"part"}}]}\n\n` +
+        `data: {"choices":[{"message":{"reasoning_content":"part and more"}}]}\n\n` +
+        `data: [DONE]\n\n`,
+    );
+    expect(chunks.filter((c) => c.type === "reasoning").map((c) => c.text)).toEqual(["part"]);
   });
 
   it("does not put the api key into a generateImage error", async () => {

@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import type { ToolContext } from "./types.js";
+import type { ToolContext, ToolResult } from "./types.js";
 
 /** Receipt notes (path, counts, hints) are capped at this length. Preview bodies are separate. */
 export const RECEIPT_NOTE_MAX = 500;
@@ -87,4 +87,34 @@ export function composeReceipt(note: string, preview: string, savedPath: string)
   const head = clampReceiptNote(note, savedPath);
   if (!preview) return head;
   return `${head}\n${clampPreview(preview, savedPath)}`;
+}
+
+
+/** Long tool results switch to a receipt at the same character budget as a large list. */
+export const TOOL_RESULT_RECEIPT_MAX_CHARS = LISTING_RECEIPT_MAX_CHARS;
+
+export function shouldReceiptToolResult(content: string): boolean {
+  return content.length > TOOL_RESULT_RECEIPT_MAX_CHARS;
+}
+
+export async function persistLongToolResult(
+  ctx: ToolContext,
+  toolName: string,
+  result: ToolResult,
+  opts?: { preview?: string; extraNote?: string },
+): Promise<ToolResult> {
+  if (!shouldReceiptToolResult(result.content)) return result;
+  const rel = await persistToolArtifact(ctx, toolName, result.content);
+  const note = [
+    `${toolName} receipt. ${result.content.length} characters.`,
+    `Full output saved at: ${rel}`,
+    "To read more, call read with offset and limit.",
+    opts?.extraNote ?? "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return {
+    content: composeReceipt(note, opts?.preview ?? "", rel),
+    is_error: result.is_error,
+  };
 }

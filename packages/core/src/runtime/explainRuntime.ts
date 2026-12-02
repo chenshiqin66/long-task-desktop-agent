@@ -29,6 +29,7 @@ import type { LlmProvider } from "../provider/types.js";
 import { MAX_VIDEOS_PER_MESSAGE } from "../store/sessionStore.js";
 import { ExplainStore } from "../store/explainStore.js";
 import { ToolHost } from "../tools/host.js";
+import { toolCallForExecution } from "../tools/toolArgs.js";
 import type { ToolContext } from "../tools/types.js";
 import type { AgentConfig, Message, SubmittedImage, SubmittedVideo, ToolCall, TraceEvent } from "../types.js";
 import { AgentError } from "./errors.js";
@@ -526,7 +527,16 @@ export class ExplainRuntime {
         );
         return "cancelled";
       }
-      const result = await this.tools.execute(call.function.name, call.function.arguments, { ...ctx, toolCallId: call.id });
+      const prepared = await toolCallForExecution(
+        { workspacePath: this.workspacePath, sessionId },
+        call,
+      );
+      const result = prepared.ok
+        ? await this.tools.execute(prepared.call.function.name, prepared.call.function.arguments, {
+            ...ctx,
+            toolCallId: call.id,
+          })
+        : { content: prepared.error, is_error: true };
       await this.store.appendMessage({
         id: newId("msg"),
         session_id: sessionId,

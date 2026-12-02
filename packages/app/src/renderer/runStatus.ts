@@ -3,6 +3,9 @@
 export const MSG_RUN_STATUS_CLASS = "is-run-status";
 export const MSG_RUN_STATUS_TEXT_CLASS = "msg-run-status";
 export const MSG_RUN_STATUS_DOTS_CLASS = "msg-run-dots";
+export const MSG_RUN_REASONING_CLASS = "msg-run-reasoning";
+export const MSG_SHOWING_REASONING_CLASS = "is-showing-reasoning";
+export const MSG_REASONING_SETTLED_CLASS = "is-reasoning-settled";
 
 export const RUN_STATUS_THINKING = "正在思考…";
 export const RUN_STATUS_TOOL = "正在使用工具";
@@ -68,17 +71,27 @@ export function isAssistantWaitPhase(phase: AssistantRunPhase): phase is Assista
   return assistantRunStatusLabel(phase) !== null;
 }
 
+/** Show the current request's reasoning until that request has visible reply text or tool calls. */
+export function shouldShowRunReasoning(opts: {
+  hasReasoningText: boolean;
+  hasVisibleReply: boolean;
+}): boolean {
+  return Boolean(opts.hasReasoningText) && !opts.hasVisibleReply;
+}
+
+
 export function paintMessageRunStatus(body: HTMLElement, phase: AssistantWaitPhase): void {
   const msg = body.closest(".msg");
   if (!(msg instanceof HTMLElement)) return;
   msg.classList.add(MSG_RUN_STATUS_CLASS);
   msg.classList.remove("is-blank");
   delete body.dataset.rawMd;
+  msg.classList.remove(MSG_REASONING_SETTLED_CLASS);
   const existing = body.querySelector(`:scope > .${MSG_RUN_STATUS_TEXT_CLASS}`);
   const row = existing instanceof HTMLElement ? existing : document.createElement("span");
   if (row !== existing) {
     row.className = MSG_RUN_STATUS_TEXT_CLASS;
-    body.replaceChildren(row);
+    body.insertBefore(row, body.firstChild);
   }
   const label = assistantRunStatusLabel(phase) ?? "";
   row.setAttribute("data-phase", phase);
@@ -95,10 +108,44 @@ export function paintMessageRunStatus(body: HTMLElement, phase: AssistantWaitPha
   row.append(dots);
 }
 
+export function paintMessageRunReasoning(body: HTMLElement, text: string): void {
+  const msg = body.closest(".msg");
+  if (!(msg instanceof HTMLElement)) return;
+  const existing = body.querySelector(`:scope > .${MSG_RUN_REASONING_CLASS}`);
+  const box = existing instanceof HTMLElement ? existing : document.createElement("div");
+  if (box !== existing) {
+    box.className = MSG_RUN_REASONING_CLASS;
+    body.append(box);
+  }
+  box.textContent = text;
+  box.hidden = false;
+  box.scrollTop = box.scrollHeight;
+  msg.classList.add(MSG_SHOWING_REASONING_CLASS);
+  msg.classList.remove("is-blank");
+}
+
+export function hideMessageRunReasoning(root: HTMLElement): void {
+  const msg = root.closest(".msg") ?? root;
+  if (!(msg instanceof HTMLElement)) return;
+  msg.classList.remove(MSG_SHOWING_REASONING_CLASS, MSG_REASONING_SETTLED_CLASS);
+  for (const node of Array.from(msg.querySelectorAll(`.${MSG_RUN_REASONING_CLASS}`))) {
+    node.remove();
+  }
+}
+
+/** Keep reasoning after the turn ends when there is still no reply text or tool row. */
+export function settleMessageRunReasoning(body: HTMLElement, text: string): void {
+  paintMessageRunReasoning(body, text);
+  const msg = body.closest(".msg");
+  if (!(msg instanceof HTMLElement)) return;
+  msg.classList.add(MSG_RUN_STATUS_CLASS, MSG_REASONING_SETTLED_CLASS);
+  msg.classList.remove("is-blank");
+}
+
 /** Strip the waiting chrome. Returns true when the bubble has no leftover reply and should be removed. */
 export function clearMessageRunStatus(msg: HTMLElement): boolean {
-  msg.classList.remove(MSG_RUN_STATUS_CLASS);
-  for (const node of Array.from(msg.querySelectorAll(`.${MSG_RUN_STATUS_TEXT_CLASS}`))) {
+  msg.classList.remove(MSG_RUN_STATUS_CLASS, MSG_SHOWING_REASONING_CLASS, MSG_REASONING_SETTLED_CLASS);
+  for (const node of Array.from(msg.querySelectorAll(`.${MSG_RUN_STATUS_TEXT_CLASS}, .${MSG_RUN_REASONING_CLASS}`))) {
     node.remove();
   }
   const body = msg.querySelector(":scope > .msg-body");

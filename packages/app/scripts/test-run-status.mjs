@@ -3,9 +3,12 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  MSG_RUN_REASONING_CLASS,
   MSG_RUN_STATUS_CLASS,
   MSG_RUN_STATUS_DOTS_CLASS,
   MSG_RUN_STATUS_TEXT_CLASS,
+  MSG_REASONING_SETTLED_CLASS,
+  MSG_SHOWING_REASONING_CLASS,
   RUN_STATUS_GENERATING_IMAGE,
   RUN_STATUS_GENERATING_SPEECH,
   RUN_STATUS_GENERATING_VIDEO,
@@ -15,11 +18,15 @@ import {
   assistantRunStatusLabel,
   assistantRunStatusStem,
   isAssistantWaitPhase,
+  shouldShowRunReasoning,
 } from "../dist/src/renderer/runStatus.js";
 
 assert.equal(MSG_RUN_STATUS_CLASS, "is-run-status");
 assert.equal(MSG_RUN_STATUS_TEXT_CLASS, "msg-run-status");
 assert.equal(MSG_RUN_STATUS_DOTS_CLASS, "msg-run-dots");
+assert.equal(MSG_RUN_REASONING_CLASS, "msg-run-reasoning");
+assert.equal(MSG_SHOWING_REASONING_CLASS, "is-showing-reasoning");
+assert.equal(MSG_REASONING_SETTLED_CLASS, "is-reasoning-settled");
 assert.equal(RUN_STATUS_THINKING, "正在思考…");
 assert.equal(RUN_STATUS_TOOL, "正在使用工具");
 assert.equal(assistantRunStatusLabel("thinking"), "正在思考…");
@@ -39,6 +46,12 @@ assert.equal(isAssistantWaitPhase("generating_video"), true);
 assert.equal(isAssistantWaitPhase("generating_speech"), true);
 assert.equal(isAssistantWaitPhase("streaming"), false);
 assert.equal(isAssistantWaitPhase("idle"), false);
+
+// Reasoning stays visible only until this request has reply text or a tool call.
+assert.equal(shouldShowRunReasoning({ hasReasoningText: true, hasVisibleReply: false }), true);
+assert.equal(shouldShowRunReasoning({ hasReasoningText: true, hasVisibleReply: true }), false);
+assert.equal(shouldShowRunReasoning({ hasReasoningText: false, hasVisibleReply: false }), false);
+assert.equal(shouldShowRunReasoning({ hasReasoningText: false, hasVisibleReply: true }), false);
 
 // The thinking label keeps the ellipsis in aria text; the painted stem does not,
 // so the bouncing dots do not grow a second set of dots.
@@ -92,7 +105,17 @@ assert.match(mainSrc, /paintMessageRunStatus\(run\.streamingEl, "thinking"\)/);
 assert.doesNotMatch(mainSrc, /paintMessageRunStatus\(next\.streamingEl, "thinking"\)/);
 assert.match(mainSrc, /function syncAssistantRunStatus/);
 assert.match(mainSrc, /showRunStatus[\s\S]*syncAssistantRunStatus\(run\)/);
-assert.match(mainSrc, /if \(run\.streamBuffer\.trim\(\)\) syncAssistantRunStatus\(run, host\)/);
+assert.match(mainSrc, /if \(run\.streamBuffer\.trim\(\)\) \{[\s\S]*currentRequestHasVisible = true;[\s\S]*syncAssistantRunStatus\(run, host\)/);
+assert.match(mainSrc, /if \(!parentId\) run\.currentRequestHasVisible = true/);
+assert.match(mainSrc, /e\.type === "reasoning"/);
+assert.match(mainSrc, /function beginLlmReasoning/);
+assert.match(mainSrc, /settleMessageRunReasoning/);
+assert.match(mainSrc, /shouldShowRunReasoning/);
+assert.match(statusSrc, /export function shouldShowRunReasoning/);
+assert.match(statusSrc, /export function paintMessageRunReasoning/);
+assert.match(statusSrc, /export function hideMessageRunReasoning/);
+assert.match(css, /\.msg-run-reasoning\s*\{/);
+assert.match(css, /is-reasoning-settled/);
 assert.match(mainSrc, /syncAssistantRunStatus\(run, host, true\)/);
 assert.match(mainSrc, /clearMessageRunStatus/);
 

@@ -147,7 +147,9 @@ import {
 import { fullyAttachedSkillNames, type SkillBodyAttachment } from "../skills/prompt.js";
 import { AutoAllowGate, type PermissionDecision, type PermissionGate } from "./permission.js";
 import { ClosedAskGate, type AskGate } from "./askGate.js";
-import { ASK_USER_TOOL_NAME, parseAskUserArgs, storedToolCallArguments, storedToolCalls } from "../tools/askUserTool.js";
+import { ASK_USER_TOOL_NAME, parseAskUserArgs } from "../tools/askUserTool.js";
+import { argumentsForStorage, ensureWriteArgPersisted, toolCallForExecution, toolCallsForStorage } from "../tools/toolArgs.js";
+import { pathFromWriteArguments, retryFailedWrite } from "../tools/writeRetry.js";
 import { runIsolatedSubagent } from "./subagentRun.js";
 import { MEMORY_RULES } from "../memory/prompt.js";
 import { EMPTY_TURN_MEMORY, snapshotTurnMemory, type RuntimeMemory, type TurnMemory } from "../memory/turn.js";
@@ -222,7 +224,7 @@ Search:
 - A short file (a few hundred lines or a few kilobytes) may be read in full. For a long file, an unknown symbol, or a multi-file survey, search first. Assign a large survey to explore.
 - grep takes a path and every known term in one call. Pass the narrowest file or directory. If the search is wrong, change the term and search again; do not give up and read the whole file.
 - include and exclude are relative to the search root. Returned paths are relative to the workspace or resource root and can be passed to read.
-- When a search is truncated, narrow path or include, or page with offset.
+- When grep says more matches exist, narrow path or include, or page with offset. If this page's body was saved to a receipt, read that path; do not grep again to recover the same text.
 - glob locates filenames; grep locates content and returns path:line; list shows only one directory layer.
 - shell is only for builds, tests, and git. Do not use shell grep, cat, or find in place of these tools.
 - Load a skill by name with skill. Do not guess a path outside the workspace just to read skill text.
@@ -231,10 +233,15 @@ Search:
 const TOOL_RECEIPT_RULES = `
 Tool results:
 - The first read result already includes a preview of at most 80 lines (and at most 8000 characters of preview text). Numbered lines are file body; do not reread that same range when you can see them, and do not treat the path header as a receipt-only result. Use offset only when the result is just a path/line header, or when it names a continue offset. Later requests may keep only the path and line counts; that is not a reason to reread a range you already saw.
-- web_search, list, and glob return a receipt, not the full body. The receipt names the absolute path of the file on disk.
-- To see more text, call read on that path with offset and limit. Do not call the same search or listing again just to recover the body.
+- web_search, list, and glob return a receipt, not the full body. The receipt names a workspace-relative path (or a path relative to an allowed root).
+- grep, shell, run_skill_script, and tools whose names start with mcp__ also return a receipt when the result is longer than 2000 characters. First outbound and jsonl keep only that receipt.
+- To see more of a saved receipt body, call read on the path in the receipt with offset and limit. Do not repeat the same search or listing just to recover a saved body.
+- grep hit pagination is separate: when the result says more matches exist, narrow path or include, or page with offset / max_results. If this page's body is already saved, read the receipt path; do not grep again to recover that text.
 - web_search receipts list 3 titles and URLs plus the saved results path. Cite from those sources as usual; read the saved file if you need a snippet.
-- ask_user questions and options together must stay under 300 characters.`;
+- shell and run_skill_script capture at most 20,000 characters by default. A receipt over 2000 characters points at that capture. If capture hit the limit, the saved file is the truncated capture, not the process's complete output.
+- ask_user questions and options together must stay under 300 characters.
+- write 失败时优先由 Runtime 自己重试（过程不调模型）。只对可重试的 I/O 类失败重试，加上第一次共最多 4 次。重试耗尽后，才把失败交给你。edit 不会自动重试。
+- 对带 source_ref 的工具调用，读引用里的 path，不要要求或重新输出全文。原始 arguments 超过 500 字才落入 tool-args/（write 落盘的是 content；短标量能塞进 500 字预算就保留）。出站不展开，没有通用解引用工具。再次 write 仍需完整 content，应先 read 引用再写。ask_user 不走这套。`;
 
 const WEB_SEARCH_RULES = `
 Web search citations (mandatory when web_search was used in this turn):
@@ -1646,6 +1653,7 @@ export class AgentRuntime {
         }
 
         let assistantText = "";
+        let reasoningText = "";
         const toolCalls: ToolCall[] = [];
         const llmWarnings: string[] = [];
         let usage:
@@ -1665,6 +1673,9 @@ export class AgentRuntime {
             if (chunk.type === "text" && chunk.text) {
               assistantText += chunk.text;
               this.emit({ type: "text", turn_id, delta: chunk.text });
+            } else if (chunk.type === "reasoning" && chunk.text) {
+              reasoningText += chunk.text;
+              this.emit({ type: "reasoning", turn_id, delta: chunk.text });
             } else if (chunk.type === "tool_call_delta" && chunk.tool_call) {
               const call = renameLegacySubagentCall(chunk.tool_call);
               toolCalls.push(call);
@@ -1730,13 +1741,16 @@ export class AgentRuntime {
 
         const assistantMsgId = newId("msg");
         const assistantTraceId = newId("trace");
+        const storedCalls = toolCalls.length
+          ? await toolCallsForStorage({ workspacePath: this.workspacePath, sessionId }, toolCalls)
+          : undefined;
         const assistantMsg: Message = {
           id: assistantMsgId,
           session_id: sessionId,
           turn_id,
           role: "assistant",
           content: assistantText,
-          tool_calls: toolCalls.length ? storedToolCalls(toolCalls) : undefined,
+          tool_calls: storedCalls,
           trace_id: assistantTraceId,
           created_at: nowIso(),
         };
@@ -1752,8 +1766,9 @@ export class AgentRuntime {
             token_usage: usage,
             detail: {
               content: assistantText,
-              tool_calls: toolCalls.length ? storedToolCalls(toolCalls) : undefined,
+              tool_calls: storedCalls,
               calibrated: usage?.prompt_tokens != null,
+              ...(reasoningText ? { reasoning: reasoningText } : {}),
             },
           }))
         ) {
@@ -1888,10 +1903,30 @@ export class AgentRuntime {
   private async runToolBatch(
     sessionId: string,
     turn_id: string,
-    toolCalls: ToolCall[],
+    incoming: ToolCall[],
     step: number,
   ): Promise<boolean> {
     const settled = new Set<string>();
+    const toolCalls: ToolCall[] = [];
+    for (const tc of incoming) {
+      const prepared = await toolCallForExecution(
+        { workspacePath: this.workspacePath, sessionId },
+        tc,
+      );
+      if (!prepared.ok) {
+        const stored = await this.persistToolOutcome(
+          sessionId,
+          turn_id,
+          tc,
+          { content: prepared.error, is_error: true },
+          { tool: tc.function.name },
+        );
+        if (stored === "storage_failed") return true;
+        settled.add(tc.id);
+        continue;
+      }
+      toolCalls.push(prepared.call);
+    }
     const claimed: string[] = [];
     for (const tc of toolCalls) {
       if (tc.function.name === ASK_USER_TOOL_NAME) break;
@@ -2488,7 +2523,7 @@ export class AgentRuntime {
     const callTraceId = await this.persistToolCallStart(sessionId, turn_id, tc);
     if (callTraceId === "storage_failed") return "storage_failed";
     const started = Date.now();
-    const result = await this.tools.execute(tc.function.name, tc.function.arguments, this.toolContext(sessionId, tc.id));
+    const result = await this.executeToolCall(sessionId, tc);
     if (pre.key && pre.fullRead !== undefined) {
       const { note } = this.readGuard.afterResult({
         key: pre.key,
@@ -2823,7 +2858,7 @@ export class AgentRuntime {
           return { result: repeat, duration: 0, kind: "duplicate" as const };
         }
         const started = Date.now();
-        const result = await this.tools.execute(tc.function.name, tc.function.arguments, this.toolContext(sessionId, tc.id));
+        const result = await this.executeToolCall(sessionId, tc);
         return { result, duration: Date.now() - started, kind: "ran" as const };
       }),
     );
@@ -2986,13 +3021,41 @@ export class AgentRuntime {
         detail: {
           tool: tc.function.name,
           tool_call_id: tc.id,
-          arguments: storedToolCallArguments(tc.function.name, tc.function.arguments),
+          arguments: await argumentsForStorage({ workspacePath: this.workspacePath, sessionId, toolCallId: tc.id }, tc.function.name, tc.function.arguments),
         },
       }))
     ) {
       return "storage_failed";
     }
     return id;
+  }
+
+  private async executeToolCall(sessionId: string, tc: ToolCall): Promise<ToolResult> {
+    const prepared = await toolCallForExecution(
+      { workspacePath: this.workspacePath, sessionId },
+      tc,
+    );
+    if (!prepared.ok) return { content: prepared.error, is_error: true };
+    tc = prepared.call;
+    if (tc.function.name === "write") {
+      await ensureWriteArgPersisted(
+        { workspacePath: this.workspacePath, sessionId, toolCallId: tc.id },
+        tc.function.arguments,
+      );
+    }
+    const toolCtx = this.toolContext(sessionId, tc.id);
+    const result = await this.tools.execute(tc.function.name, tc.function.arguments, toolCtx);
+    if (tc.function.name !== "write" || !result.is_error) return result;
+    const retried = await retryFailedWrite({
+      workspacePath: this.workspacePath,
+      sessionId,
+      toolCallId: tc.id,
+      path: pathFromWriteArguments(tc.function.arguments),
+      firstResult: result,
+      execute: (argsJson) => this.tools.execute("write", argsJson, this.toolContext(sessionId, tc.id)),
+      signal: this.abort?.signal,
+    });
+    return retried.result;
   }
 
   private async persistToolOutcome(
@@ -3018,7 +3081,7 @@ export class AgentRuntime {
       role: "tool",
       name: tc.function.name,
       tool_call_id: tc.id,
-      tool_call_arguments: storedToolCallArguments(tc.function.name, tc.function.arguments),
+      tool_call_arguments: await argumentsForStorage({ workspacePath: this.workspacePath, sessionId, toolCallId: tc.id }, tc.function.name, tc.function.arguments),
       content: result.content,
       is_error: result.is_error,
       trace_id: traceId,
@@ -3036,7 +3099,7 @@ export class AgentRuntime {
         detail: {
           tool: tc.function.name,
           tool_call_id: tc.id,
-          arguments: storedToolCallArguments(tc.function.name, tc.function.arguments),
+          arguments: await argumentsForStorage({ workspacePath: this.workspacePath, sessionId, toolCallId: tc.id }, tc.function.name, tc.function.arguments),
           content: result.content,
           is_error: result.is_error,
           ...detail,
@@ -3077,7 +3140,7 @@ export class AgentRuntime {
           role: "tool",
           name: info.name,
           tool_call_id: info.tool_call_id,
-          tool_call_arguments: storedToolCallArguments(info.name, info.arguments),
+          tool_call_arguments: await argumentsForStorage({ workspacePath: this.workspacePath, sessionId: info.session_id, toolCallId: info.tool_call_id }, info.name, info.arguments),
           content: SYNTHETIC_INTERRUPTED_TOOL,
           is_error: true,
           created_at: nowIso(),
@@ -3104,7 +3167,7 @@ export class AgentRuntime {
           role: "tool",
           name: tc.function.name,
           tool_call_id: tc.id,
-          tool_call_arguments: storedToolCallArguments(tc.function.name, tc.function.arguments),
+          tool_call_arguments: await argumentsForStorage({ workspacePath: this.workspacePath, sessionId, toolCallId: tc.id }, tc.function.name, tc.function.arguments),
           content,
           is_error: true,
           created_at: nowIso(),
@@ -3138,7 +3201,7 @@ export class AgentRuntime {
         role: "tool",
         name: tc.function.name,
         tool_call_id: tc.id,
-        tool_call_arguments: storedToolCallArguments(tc.function.name, tc.function.arguments),
+        tool_call_arguments: await argumentsForStorage({ workspacePath: this.workspacePath, sessionId, toolCallId: tc.id }, tc.function.name, tc.function.arguments),
         content,
         is_error: true,
         trace_id: traceId,
@@ -3156,7 +3219,7 @@ export class AgentRuntime {
           detail: {
             tool: tc.function.name,
             tool_call_id: tc.id,
-            arguments: storedToolCallArguments(tc.function.name, tc.function.arguments),
+            arguments: await argumentsForStorage({ workspacePath: this.workspacePath, sessionId, toolCallId: tc.id }, tc.function.name, tc.function.arguments),
             content,
             is_error: true,
             ...detail,

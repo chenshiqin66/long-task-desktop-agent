@@ -31,6 +31,7 @@ import {
   VIDEO_POLL_TIMEOUT_MS,
 } from "./videoGeneration.js";
 import { synthesizeSpeechHttp, transcribeAudioFile } from "./volcSpeech.js";
+import { reasoningTextFromDelta } from "./reasoningDelta.js";
 
 function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
@@ -310,6 +311,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let streamedReasoning = false;
     try {
       while (true) {
         if (req.signal?.aborted) return;
@@ -342,11 +344,20 @@ export class OpenAICompatibleProvider implements LlmProvider {
             choices?: Array<{
               delta?: {
                 content?: string | null;
+                reasoning_content?: string | null;
+                reasoning?: unknown;
+                thinking?: unknown;
                 tool_calls?: Array<{
                   index?: number;
                   id?: string;
                   function?: { name?: string; arguments?: string };
                 }>;
+              };
+              message?: {
+                content?: string | null;
+                reasoning_content?: string | null;
+                reasoning?: unknown;
+                thinking?: unknown;
               };
             }>;
           };
@@ -356,7 +367,13 @@ export class OpenAICompatibleProvider implements LlmProvider {
             continue;
           }
           if (json.usage) yield { type: "usage", usage: json.usage };
-          const delta = json.choices?.[0]?.delta;
+          const choice = json.choices?.[0];
+          const delta = choice?.delta;
+          const reasoningDelta = reasoningTextFromDelta(delta) || (!streamedReasoning ? reasoningTextFromDelta(choice?.message) : "");
+          if (reasoningDelta) {
+            streamedReasoning = true;
+            yield { type: "reasoning", text: reasoningDelta };
+          }
           if (!delta) continue;
           if (typeof delta.content === "string" && delta.content.length) {
             yield { type: "text", text: delta.content };

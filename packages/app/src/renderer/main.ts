@@ -77,8 +77,12 @@ import {
   MSG_RUN_STATUS_CLASS,
   assistantRunPhase,
   clearMessageRunStatus,
+  hideMessageRunReasoning,
   isAssistantWaitPhase,
+  paintMessageRunReasoning,
   paintMessageRunStatus,
+  settleMessageRunReasoning,
+  shouldShowRunReasoning,
 } from "./runStatus.js";
 import { paintAddButtons } from "./addButton.js";
 import { sessionSidebarMark } from "./sessionSidebarMark.js";
@@ -627,6 +631,8 @@ type RunPaint = {
   streamBuffer: string;
   streamingEl: HTMLElement | null;
   streamRaf: number;
+  reasoningBuffer: string;
+  currentRequestHasVisible: boolean;
   openToolDetail: HTMLElement | null;
   openTools: Map<string, HTMLElement>;
   toolStepNodes: Map<string, HTMLElement>;
@@ -665,6 +671,8 @@ function ensureRun(workspace: string, sessionId: string): RunPaint {
     streamBuffer: "",
     streamingEl: null,
     streamRaf: 0,
+    reasoningBuffer: "",
+    currentRequestHasVisible: false,
     openToolDetail: null,
     openTools: new Map(),
     toolStepNodes: new Map(),
@@ -1982,6 +1990,21 @@ function generatingKindOf(msg: Element | null | undefined): "image" | "video" | 
   return null;
 }
 
+function runStatusBody(run: RunPaint, host: HTMLElement, turn = runStatusTurn(run, host)): HTMLElement | null {
+  if (run.streamingEl?.isConnected && !generatingKindOf(run.streamingEl.closest(".msg"))) {
+    return run.streamingEl;
+  }
+  const existing = turn?.querySelector(`:scope > .msg.assistant.${MSG_RUN_STATUS_CLASS} > .msg-body`);
+  return existing instanceof HTMLElement ? existing : null;
+}
+
+function beginLlmReasoning(run: RunPaint, host = runTranscriptHost(run)): void {
+  const body = runStatusBody(run, host);
+  if (body) hideMessageRunReasoning(body);
+  run.reasoningBuffer = "";
+  run.currentRequestHasVisible = false;
+}
+
 function syncAssistantRunStatus(run: RunPaint, host = runTranscriptHost(run), ending = false): void {
   const hostMsg = run.streamingEl?.closest(".msg");
   const generating = generatingKindOf(hostMsg);
@@ -1996,6 +2019,15 @@ function syncAssistantRunStatus(run: RunPaint, host = runTranscriptHost(run), en
   });
   const turn = runStatusTurn(run, host);
   const keep = run.streamingEl?.closest(".msg");
+  const showReasoning = shouldShowRunReasoning({
+    hasReasoningText: Boolean(run.reasoningBuffer.trim()),
+    hasVisibleReply: run.currentRequestHasVisible,
+  });
+  if (ending && showReasoning) {
+    const body = runStatusBody(run, host, turn);
+    if (body) settleMessageRunReasoning(body, run.reasoningBuffer);
+    return;
+  }
   if (isAssistantWaitPhase(phase)) {
     let body = run.streamingEl;
     if (phase === "thinking" || phase === "tool") {
@@ -2006,6 +2038,8 @@ function syncAssistantRunStatus(run: RunPaint, host = runTranscriptHost(run), en
     }
     if (!body) return;
     paintMessageRunStatus(body, phase);
+    if (showReasoning) paintMessageRunReasoning(body, run.reasoningBuffer);
+    else hideMessageRunReasoning(body);
     return;
   }
   const nodes = turn
@@ -4742,6 +4776,8 @@ async function sendMessage(): Promise<void> {
     );
     if (!joiningWake) {
       resetStreamTarget(appendMessage(messagesEl, "assistant", ""), run);
+      run.reasoningBuffer = "";
+      run.currentRequestHasVisible = false;
       if (run.streamingEl) paintMessageRunStatus(run.streamingEl, "thinking");
       clearOpenTools(run);
       run.generatedImages = undefined;
@@ -5732,10 +5768,27 @@ function applyTranscript(host: HTMLElement, e: {
     resetStreamTarget(null);
     return true;
   }
+  if (e.type === "reasoning") {
+    run.reasoningBuffer += e.delta ?? "";
+    place(() => {
+      if (!runStatusBody(run, host) && shouldShowRunReasoning({
+        hasReasoningText: Boolean(run.reasoningBuffer.trim()),
+        hasVisibleReply: run.currentRequestHasVisible,
+      })) {
+        resetStreamTarget(appendMessage(host, "assistant", ""), run);
+        if (run.streamingEl) paintMessageRunStatus(run.streamingEl, "thinking");
+      }
+      syncAssistantRunStatus(run, host);
+    });
+    return true;
+  }
   if (e.type === "text") {
     if (!run.streamingEl) place(() => resetStreamTarget(appendMessage(host, "assistant", "")));
     run.streamBuffer += e.delta ?? "";
-    if (run.streamBuffer.trim()) syncAssistantRunStatus(run, host);
+    if (run.streamBuffer.trim()) {
+      run.currentRequestHasVisible = true;
+      syncAssistantRunStatus(run, host);
+    }
     paintStreamRich(false);
     if (run.streamingEl && run.streamBuffer.trim()) ensureMessageTime(run.streamingEl);
     return true;
@@ -5743,6 +5796,7 @@ function applyTranscript(host: HTMLElement, e: {
   if (e.type === "tool_call" && e.tool_call) {
     const call = e.tool_call;
     const parentId = e.parent_tool_call_id;
+    if (!parentId) run.currentRequestHasVisible = true;
     if (!parentId && run.streamingEl && run.streamBuffer) paintStreamRich(true);
     if (!parentId) resetStreamTarget(null);
     place(() => {
@@ -5853,8 +5907,13 @@ function finishRun(run: RunPaint, reason: string, onScreen: boolean): void {
     void fillGeneratedOnDone(run, host);
   }
   if (reason === "cancelled" && run.streamingEl) {
-    run.streamingEl.closest(".msg")?.classList.remove(MSG_RUN_STATUS_CLASS);
+    const cancelledMsg = run.streamingEl.closest(".msg");
+    if (cancelledMsg instanceof HTMLElement) hideMessageRunReasoning(cancelledMsg);
+    cancelledMsg?.classList.remove(MSG_RUN_STATUS_CLASS);
     run.streamingEl.querySelectorAll(".msg-run-status").forEach((node) => node.remove());
+  }
+  if (reason === "cancelled" || reason === "error") {
+    run.reasoningBuffer = "";
   }
   syncAssistantRunStatus(run, host, true);
   resetStreamTarget(null, run);
@@ -5960,6 +6019,7 @@ window.agent.onEvent((e) => {
     run.gate = decision.next;
     if (!decision.paint && !decision.keep && !decision.stashFor) return;
     if (e.type === "status") {
+      if (e.phase === "llm") beginLlmReasoning(run);
       if (e.phase !== "awaiting_permission" && e.phase !== "awaiting_user") dismissLivePrompt(run);
       if (e.phase === "generating_image") {
         const host = onScreen ? messagesEl : ensureSessionView(runKeyOf(workspace, sessionId)).holder;
