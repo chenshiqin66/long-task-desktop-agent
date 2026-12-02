@@ -1,9 +1,15 @@
 import type { Tool, ToolContext, ToolResult } from "./types.js";
-import { truncateOutput } from "./bash.js";
 import { composeReceipt, persistToolArtifact } from "./toolReceipt.js";
 
 const QUERY_MAX = 128;
 const RECEIPT_TITLES = 3;
+/** Hard cap for HTTP and thrown web_search error text. */
+export const WEB_SEARCH_ERROR_MAX = 500;
+
+function clipSearchError(text: string): string {
+  if (text.length <= WEB_SEARCH_ERROR_MAX) return text;
+  return text.slice(0, WEB_SEARCH_ERROR_MAX);
+}
 
 /** DeepSeek's search API. Used when searchBaseUrl is blank. Never derived from the chat model's base URL. */
 export const DEFAULT_SEARCH_BASE_URL = "https://api.deepseek.com";
@@ -121,10 +127,7 @@ export const webSearchTool: Tool = {
       const text = await res.text();
       if (!res.ok) {
         return {
-          content: truncateOutput(
-            `web_search HTTP ${res.status}: ${text}`,
-            ctx.maxToolOutputChars,
-          ),
+          content: clipSearchError(`web_search HTTP ${res.status}: ${text}`),
           is_error: true,
         };
       }
@@ -148,7 +151,7 @@ export const webSearchTool: Tool = {
       if (ctx.signal?.aborted) {
         return { content: "web_search cancelled", is_error: true };
       }
-      return { content: `web_search failed: ${String(err)}`, is_error: true };
+      return { content: clipSearchError(`web_search failed: ${String(err)}`), is_error: true };
     }
   },
 };

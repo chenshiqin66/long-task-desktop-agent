@@ -148,6 +148,38 @@ describe("web_search", () => {
     );
     expect(r.is_error).toBe(true);
     expect(r.content).toMatch(/429/);
+    expect(r.content).toContain("quota exceeded");
+  });
+
+  it("caps HTTP error bodies at 500 characters even when maxToolOutputChars is larger", async () => {
+    const fetchImpl: typeof fetch = async () =>
+      new Response("E".repeat(20_000), { status: 502 });
+    const host = new ToolHost(createBuiltinTools());
+    const r = await host.execute(
+      "web_search",
+      JSON.stringify({ query: "x" }),
+      await baseCtx({ fetchImpl, maxToolOutputChars: 20_000 }),
+    );
+    expect(r.is_error).toBe(true);
+    expect(r.content).toMatch(/502/);
+    expect(r.content.length).toBeLessThanOrEqual(500);
+    expect(r.content).not.toContain("E".repeat(600));
+  });
+
+  it("caps thrown search errors at 500 characters", async () => {
+    const fetchImpl: typeof fetch = async () => {
+      throw new Error("F".repeat(4000));
+    };
+    const host = new ToolHost(createBuiltinTools());
+    const r = await host.execute(
+      "web_search",
+      JSON.stringify({ query: "x" }),
+      await baseCtx({ fetchImpl }),
+    );
+    expect(r.is_error).toBe(true);
+    expect(r.content).toMatch(/web_search failed/);
+    expect(r.content.length).toBeLessThanOrEqual(500);
+    expect(r.content).not.toContain("F".repeat(600));
   });
 
   it("three calls in flight at once each get their own answer, and one 429 does not affect the others", async () => {

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { assembleContext } from "../src/context/assemble.js";
-import { readTool, READ_PREVIEW_LINES } from "../src/tools/read.js";
+import { readTool, READ_PREVIEW_LINES, READ_PREVIEW_MAX_CHARS } from "../src/tools/read.js";
 import { RECEIPT_NOTE_MAX, clampReceiptNote } from "../src/tools/toolReceipt.js";
 import { createPathPolicy } from "../src/pathPolicy.js";
 import type { Message, ToolCall } from "../src/types.js";
@@ -31,8 +31,10 @@ function msg(partial: Partial<Message> & Pick<Message, "id" | "role" | "content"
 }
 
 describe("read receipts", () => {
-  it("uses an 80-line default preview window", () => {
+  it("uses an 80-line default preview window and an 8000-character preview body cap", () => {
     expect(READ_PREVIEW_LINES).toBe(80);
+    expect(READ_PREVIEW_MAX_CHARS).toBe(8000);
+    expect(String(readTool.definition.description)).toMatch(/8000/);
   });
 
   it("returns a relative-path receipt plus at most 80 lines on a new read of a long file", async () => {
@@ -70,6 +72,23 @@ describe("read receipts", () => {
     expect(r.content).toContain("20\tshort-20");
     expect(r.content).toContain("a.txt");
     expect(r.content).not.toContain(c.workspacePath);
+  });
+
+
+  it("stops the preview body at 8000 characters and keeps the receipt header separate", async () => {
+    const lines = Array.from({ length: 80 }, () => "x".repeat(200));
+    const c = await ctx(lines.join("\n"));
+    const r = await readTool.execute({ path: "a.txt" }, c as never);
+    expect(r.is_error).toBe(false);
+    const preview = r.content.split(/\r?\n/).filter((line) => /^\d+\t/.test(line)).join("\n");
+    expect(preview.length).toBeGreaterThan(0);
+    expect(preview.length).toBeLessThanOrEqual(READ_PREVIEW_MAX_CHARS);
+    expect(r.content).toContain("1\t");
+    expect(r.content).toMatch(/offset=/i);
+    expect(r.content).toMatch(/To read more, call read with offset/i);
+    // The header is not squeezed into the 500-character note cap as a substitute for this body cap.
+    expect(r.content.length).toBeGreaterThan(500);
+    expect(preview.split("\n").length).toBeLessThan(80);
   });
 
   it("caps the receipt header at 500 characters without shrinking the preview body", () => {

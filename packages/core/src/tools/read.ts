@@ -11,6 +11,8 @@ export const READ_DEFAULT_LINES = 2_000;
 export const READ_MAX_LINE_CHARS = 2_000;
 /** Maximum numbered lines included in the first model-facing result. */
 export const READ_PREVIEW_LINES = 80;
+/** Maximum characters in the numbered preview body. The receipt header is separate. */
+export const READ_PREVIEW_MAX_CHARS = 8000;
 
 const NOTE_RESERVE_TOKENS = 120;
 
@@ -97,13 +99,13 @@ export const readTool: Tool = {
   definition: {
     name: READ_TOOL_NAME,
     description:
-      "Read a file under a workspace or additional root. Returns a receipt with the workspace-relative path plus a short preview window (at most 80 lines). The file itself remains on disk; use offset and limit to read the next range. Default preview is 80 lines, with caps of 25k tokens and 256KB.",
+      "Read a file under a workspace or additional root. Returns a receipt with the workspace-relative path plus a short preview window (at most 80 lines, and at most 8000 characters of preview text). The file itself remains on disk; use offset and limit to read the next range. Default preview is 80 lines, with caps of 8000 characters, 25k tokens, and 256KB.",
     parameters: {
       type: "object",
       properties: {
         path: { type: "string", description: "File to read, relative to an allowed root or absolute." },
         offset: { type: "number", description: "1-based absolute start line. Default 1." },
-        limit: { type: "number", description: "Maximum lines to preview. Default and cap is 80." },
+        limit: { type: "number", description: "Maximum lines to preview. Default and cap is 80. Preview text is also capped at 8000 characters." },
         allow_large: { type: "boolean", description: "Reserved for an explicit large-file request. Token, byte, and line caps still apply." },
       },
       required: ["path"],
@@ -143,6 +145,7 @@ export const readTool: Tool = {
     const notes: string[] = [];
     let lastIncluded = offset - 1;
     let tokenTruncated = false;
+    let charTruncated = false;
     let longerLine = false;
 
     for (const row of window.selected) {
@@ -170,6 +173,10 @@ export const readTool: Tool = {
         tokenTruncated = true;
         break;
       }
+      if (candidate.length > READ_PREVIEW_MAX_CHARS) {
+        charTruncated = true;
+        break;
+      }
       formatted.push(out);
       lastIncluded = row.n;
     }
@@ -180,7 +187,7 @@ export const readTool: Tool = {
     const y = started ? lastIncluded : offset - 1;
     const moreInFile = y < totalLines;
     const moreInRange = started ? y < requestedEnd : limit > 0 && offset <= totalLines;
-    const truncated = tokenTruncated || moreInRange || (window.largerThanMaxBytes && moreInFile);
+    const truncated = tokenTruncated || charTruncated || moreInRange || (window.largerThanMaxBytes && moreInFile);
 
     notes.unshift(`Read receipt: ${resolved.displayPath} (${totalLines} lines)`);
     if (longerLine) {

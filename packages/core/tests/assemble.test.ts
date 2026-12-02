@@ -91,7 +91,7 @@ describe("assembleContext", () => {
     expect(assistant.tool_calls?.[0]?.function.arguments).toBe(args);
   });
 
-  it("keeps failed or unfinished write arguments", () => {
+  it("keeps unfinished write arguments until a tool result exists, then stubs a failed write immediately", () => {
     const args = JSON.stringify({ path: "a.html", content: "y".repeat(800) });
     const call: ToolCall = {
       id: "call_write",
@@ -124,7 +124,10 @@ describe("assembleContext", () => {
       currentUser: failed,
       budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     }).messages.find((m) => m.role === "assistant");
-    expect(sentFailed?.tool_calls?.[0]?.function.arguments).toBe(args);
+    const failedNote = JSON.parse(sentFailed?.tool_calls?.[0]?.function.arguments ?? "{}").note as string;
+    expect(failedNote).toContain("write 写入 a.html 的内容，共 800 字");
+    expect(failedNote).toContain("这次调用失败，没有写入成功。");
+    expect(assistant.tool_calls?.[0]?.function.arguments).toBe(args);
 
     const sentOpen = assembleContext({
       systemPrompt: "sys",
@@ -438,7 +441,7 @@ describe("assembleContext", () => {
     expect(body).toHaveLength(700);
   });
 
-  it("keeps a failed write on the next request and stubs it after the model has replied", () => {
+  it("stubs a failed write as soon as the tool result is in history, without waiting for a later assistant reply", () => {
     const args = JSON.stringify({ path: "a.html", content: "y".repeat(800) });
     const assistant: Message = {
       id: "a",
@@ -460,34 +463,100 @@ describe("assembleContext", () => {
       is_error: true,
       created_at: "2026-10-30T00:00:01.000Z",
     };
-    const kept = assembleContext({
+    const stubbed = assembleContext({
       systemPrompt: "sys",
       history: [assistant, failed],
       currentUser: userMessage("u", "t2", "continue"),
       budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
     }).messages.find((m) => m.role === "assistant");
-    expect(kept?.tool_calls?.[0]?.function.arguments).toBe(args);
-
-    const stubbed = assembleContext({
-      systemPrompt: "sys",
-      history: [
-        assistant,
-        failed,
-        {
-          id: "a2",
-          session_id: "s",
-          turn_id: "t2",
-          role: "assistant",
-          content: "I will write it another way.",
-          created_at: "2026-10-30T00:00:03.000Z",
-        },
-      ],
-      currentUser: userMessage("u2", "t3", "and now?"),
-      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
-    }).messages.find((m) => m.tool_calls?.[0]?.id === "call_write");
     const note = JSON.parse(stubbed?.tool_calls?.[0]?.function.arguments ?? "{}").note as string;
     expect(note).toContain("write 写入 a.html 的内容，共 800 字");
     expect(note).toContain("这次调用失败，没有写入成功。");
+    expect(assistant.tool_calls?.[0]?.function.arguments).toBe(args);
+  });
+
+  it("elides a long shell command after the tool result returns, but not before", () => {
+    const command = "echo " + "z".repeat(800);
+    const args = JSON.stringify({ command });
+    const assistant: Message = {
+      id: "a",
+      session_id: "s",
+      turn_id: "t",
+      role: "assistant",
+      content: "",
+      tool_calls: [{ id: "call_shell", type: "function", function: { name: "shell", arguments: args } }],
+      created_at: "2026-10-30T00:00:00.000Z",
+    };
+    const open = assembleContext({
+      systemPrompt: "sys",
+      history: [assistant],
+      currentUser: userMessage("u", "t2", "waiting"),
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
+    }).messages.find((m) => m.role === "assistant");
+    expect(open?.tool_calls?.[0]?.function.arguments).toBe(args);
+
+    const tool: Message = {
+      id: "tool",
+      session_id: "s",
+      turn_id: "t",
+      role: "tool",
+      name: "shell",
+      tool_call_id: "call_shell",
+      content: "ok",
+      is_error: false,
+      created_at: "2026-10-30T00:00:01.000Z",
+    };
+    const stubbed = assembleContext({
+      systemPrompt: "sys",
+      history: [assistant],
+      currentUser: tool,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
+    }).messages.find((m) => m.role === "assistant");
+    const outbound = stubbed?.tool_calls?.[0]?.function.arguments ?? "";
+    expect(outbound.length).toBeLessThan(500);
+    const note = JSON.parse(outbound).note as string;
+    expect(note).toContain("shell");
+    expect(note).toMatch(/约 \d+ 字/);
+    expect(note).toContain("这是系统说明，不是你发出的参数，不要照这个格式调用工具");
+    expect(outbound).not.toContain("z".repeat(40));
+    expect(assistant.tool_calls?.[0]?.function.arguments).toBe(args);
+  });
+
+  it("elides oversized unparseable arguments after the tool has returned", () => {
+    const raw = "not-json " + "q".repeat(800);
+    const assistant: Message = {
+      id: "a",
+      session_id: "s",
+      turn_id: "t",
+      role: "assistant",
+      content: "",
+      tool_calls: [{ id: "call_shell", type: "function", function: { name: "shell", arguments: raw } }],
+      created_at: "2026-10-30T00:00:00.000Z",
+    };
+    const tool: Message = {
+      id: "tool",
+      session_id: "s",
+      turn_id: "t",
+      role: "tool",
+      name: "shell",
+      tool_call_id: "call_shell",
+      content: "Invalid JSON arguments",
+      is_error: true,
+      created_at: "2026-10-30T00:00:01.000Z",
+    };
+    const stubbed = assembleContext({
+      systemPrompt: "sys",
+      history: [assistant],
+      currentUser: tool,
+      budget: { historyTokenLimit: 100_000, toolResultKeepTokens: 50_000 },
+    }).messages.find((m) => m.role === "assistant");
+    const outbound = stubbed?.tool_calls?.[0]?.function.arguments ?? "";
+    expect(outbound.length).toBeLessThan(500);
+    const note = JSON.parse(outbound).note as string;
+    expect(note).toContain("shell");
+    expect(note).toContain("这是系统说明，不是你发出的参数");
+    expect(outbound).not.toContain("q".repeat(40));
+    expect(assistant.tool_calls?.[0]?.function.arguments).toBe(raw);
   });
 
   it("puts an extract in an omitted read stub and leaves the disk message intact", () => {

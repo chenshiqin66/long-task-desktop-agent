@@ -20,7 +20,7 @@ import {
 import { newId, nowIso } from "../ids.js";
 import { ASK_USER_TEXT_MAX } from "../tools/askUserTool.js";
 
-/** Arguments longer than this are replaced on the outbound copy after a successful write. */
+/** Arguments longer than this are replaced on the outbound copy after the tool has returned. */
 const TOOL_ARG_OMIT_THRESHOLD = 500;
 
 /**
@@ -132,9 +132,7 @@ export function assembleContext(
   // Outbound copy only. Disk jsonl stays complete.
   // History is already compacted by prepareContext; do not elide or drop it here.
   const prepared = elidePriorReadWindows(
-    elideOversizedAskUserArgs(
-      elidePriorReadSkills(elideStaleFailedWrites(elideSettledWrites([...opts.history, opts.currentUser]))),
-    ),
+    elideReturnedToolArgs(elidePriorReadSkills([...opts.history, opts.currentUser])),
   );
   // Repair after joining: orphans may sit at end of history with currentUser after them.
   const repaired = repairToolCallPairs(prepared, (info: MissingToolResult) => ({
@@ -167,25 +165,56 @@ function toolWriteSucceeded(m: Message): boolean {
   return /^Wrote \d+ (chars|bytes)/.test(m.content) || /^Updated /.test(m.content);
 }
 
-function shrinkWriteCall(tc: ToolCall, outcome: "succeeded" | "failed"): ToolCall {
-  if (tc.function.name !== "write" && tc.function.name !== "edit") return tc;
-  if (tc.function.arguments.length <= TOOL_ARG_OMIT_THRESHOLD) return tc;
-  let args: Record<string, unknown>;
-  try {
-    args = JSON.parse(tc.function.arguments) as Record<string, unknown>;
-  } catch {
-    return tc;
-  }
-  const path = typeof args.path === "string" ? args.path : "";
-  if (!path) return tc;
-  const failed = outcome === "failed";
-  const note = writeStubNote(tc.function.name, path, args, failed);
-  // The wire format needs a JSON string here. Its one field is prose, not a parameter,
-  // so the model is not shown an argument shape it could copy.
+function argStub(note: string, tc: ToolCall): ToolCall {
   return {
     ...tc,
     function: { ...tc.function, arguments: JSON.stringify({ note }) },
   };
+}
+
+function genericArgNote(name: string, chars: number): string {
+  return `此处原为 ${name} 的参数，约 ${chars} 字，已从发给模型的副本中省略。这是系统说明，不是你发出的参数，不要照这个格式调用工具。`;
+}
+
+function shrinkAskUserCall(tc: ToolCall): ToolCall {
+  if (tc.function.arguments.length <= TOOL_ARG_OMIT_THRESHOLD) return tc;
+  const chars = tc.function.arguments.length;
+  const note = `此处原为 ask_user 的参数，共 ${chars} 字，已从发给模型的副本中省略。这是系统说明，不是你发出的参数，不要照这个格式调用工具。请把问题和选项控制在 ${ASK_USER_TEXT_MAX} 字以内后重问。`;
+  return argStub(note, tc);
+}
+
+function shrinkWriteCall(tc: ToolCall, outcome: "succeeded" | "failed"): ToolCall {
+  if (tc.function.name !== "write" && tc.function.name !== "edit") return tc;
+  if (tc.function.arguments.length <= TOOL_ARG_OMIT_THRESHOLD) return tc;
+  const failed = outcome === "failed";
+  let args: Record<string, unknown> | undefined;
+  try {
+    args = JSON.parse(tc.function.arguments) as Record<string, unknown>;
+  } catch {
+    args = undefined;
+  }
+  const path = typeof args?.path === "string" ? args.path : "";
+  if (!args || !path) {
+    const note = `${genericArgNote(tc.function.name, tc.function.arguments.length)}${failed ? "这次调用失败，没有写入成功。" : ""}`;
+    return argStub(note, tc);
+  }
+  const note = writeStubNote(tc.function.name, path, args, failed);
+  // The wire format needs a JSON string here. Its one field is prose, not a parameter,
+  // so the model is not shown an argument shape it could copy.
+  return argStub(note, tc);
+}
+
+function shrinkGenericCall(tc: ToolCall): ToolCall {
+  if (tc.function.arguments.length <= TOOL_ARG_OMIT_THRESHOLD) return tc;
+  return argStub(genericArgNote(tc.function.name, tc.function.arguments.length), tc);
+}
+
+function shrinkReturnedCall(tc: ToolCall, failed: boolean): ToolCall {
+  if (tc.function.name === "ask_user") return shrinkAskUserCall(tc);
+  if (tc.function.name === "write" || tc.function.name === "edit") {
+    return shrinkWriteCall(tc, failed ? "failed" : "succeeded");
+  }
+  return shrinkGenericCall(tc);
 }
 
 /**
@@ -235,22 +264,7 @@ function stubFromToolMessage(message: Message): string {
 
 /** Outbound copy only. Huge or invalid ask_user arguments become a short note. */
 export function elideOversizedAskUserArgs(messages: Message[]): Message[] {
-  return messages.map((message) => {
-    if (message.role !== "assistant" || !message.tool_calls?.length) return message;
-    let changed = false;
-    const tool_calls = message.tool_calls.map((call) => {
-      if (call.function.name !== "ask_user") return call;
-      if (call.function.arguments.length <= TOOL_ARG_OMIT_THRESHOLD) return call;
-      changed = true;
-      const chars = call.function.arguments.length;
-      const note = `此处原为 ask_user 的参数，共 ${chars} 字，已从发给模型的副本中省略。这是系统说明，不是你发出的参数，不要照这个格式调用工具。请把问题和选项控制在 ${ASK_USER_TEXT_MAX} 字以内后重问。`;
-      return {
-        ...call,
-        function: { ...call.function, arguments: JSON.stringify({ note }) },
-      };
-    });
-    return changed ? { ...message, tool_calls } : message;
-  });
+  return elideReturnedToolArgs(messages);
 }
 
 const NUMBERED_LINE = /^\d+\t/;
@@ -285,36 +299,38 @@ export function elidePriorReadWindows(messages: Message[]): Message[] {
 
 /** Outbound copy only. Successful write / edit payloads become path + sizes. */
 export function elideSettledWrites(messages: Message[]): Message[] {
-  const succeeded = new Set<string>();
-  for (const m of messages) {
-    if (m.tool_call_id && toolWriteSucceeded(m)) succeeded.add(m.tool_call_id);
-  }
-  return messages.map((m) => {
-    if (m.role !== "assistant" || !m.tool_calls?.length) return m;
-    let changed = false;
-    const tool_calls = m.tool_calls.map((tc) => {
-      const next = succeeded.has(tc.id) ? shrinkWriteCall(tc, "succeeded") : tc;
-      if (next !== tc) changed = true;
-      return next;
-    });
-    return changed ? { ...m, tool_calls } : m;
-  });
+  return elideReturnedToolArgs(messages);
 }
 
-/** The model has already seen this failure and replied. Later requests do not resend the body. */
+/** Outbound copy only. Failed write / edit payloads are stubbed as soon as the result exists. */
 export function elideStaleFailedWrites(messages: Message[]): Message[] {
-  const stale = new Set<string>();
-  messages.forEach((message, index) => {
-    if (message.role !== "tool" || message.is_error !== true || !message.tool_call_id) return;
-    if (messages.slice(index + 1).some((later) => later.role === "assistant")) stale.add(message.tool_call_id);
-  });
-  if (stale.size === 0) return messages;
+  return elideReturnedToolArgs(messages);
+}
+
+/**
+ * Outbound copy only. Once a tool call has a result (success or failure),
+ * arguments over the threshold become a short note. ask_user is also stubbed
+ * when the raw arguments are already oversized, even before a result arrives.
+ * Disk jsonl stays complete.
+ */
+export function elideReturnedToolArgs(messages: Message[]): Message[] {
+  const returned = new Map<string, boolean>();
+  for (const message of messages) {
+    if (message.role !== "tool" || !message.tool_call_id) continue;
+    returned.set(message.tool_call_id, message.is_error === true);
+  }
   return messages.map((message) => {
     if (message.role !== "assistant" || !message.tool_calls?.length) return message;
     let changed = false;
     const tool_calls = message.tool_calls.map((call) => {
-      if (!stale.has(call.id)) return call;
-      const next = shrinkWriteCall(call, "failed");
+      const hasResult = returned.has(call.id);
+      if (call.function.name === "ask_user") {
+        const next = shrinkAskUserCall(call);
+        if (next !== call) changed = true;
+        return next;
+      }
+      if (!hasResult) return call;
+      const next = shrinkReturnedCall(call, returned.get(call.id) === true);
       if (next !== call) changed = true;
       return next;
     });
