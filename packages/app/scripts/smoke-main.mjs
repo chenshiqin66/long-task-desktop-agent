@@ -19,6 +19,8 @@ const scripts = [
   ["test-error-summary.mjs"],
   ["test-add-button.mjs"],
   ["test-mcp-modal.mjs"],
+  ["test-models-modal.mjs"],
+  ["test-home-label-modal.mjs"],
   ["test-sticky-turns.mjs"],
   ["test-memory-view.mjs"],
   ["test-model-kind-label.mjs"],

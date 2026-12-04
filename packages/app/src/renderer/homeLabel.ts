@@ -114,9 +114,8 @@ export async function showSettingsModal(): Promise<void> {
 
   const close = () => backdrop.remove();
   closeBtn.addEventListener("click", close);
-  backdrop.addEventListener("click", (ev) => {
-    if (ev.target === backdrop) close();
-  });
+  // Backdrop clicks must not close this modal: a drag-select that ends on the
+  // dimmed area would otherwise discard unsaved fields. Close with the close button or Esc.
   const onKey = (ev: KeyboardEvent) => {
     if (ev.key !== "Escape" || ev.isComposing) return;
     ev.preventDefault();

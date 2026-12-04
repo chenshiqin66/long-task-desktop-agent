@@ -17,6 +17,8 @@ assert.equal(shouldCloseMcpModalOnOverlayClick(modal, modal), false);
 assert.equal(shouldCloseMcpModalOnOverlayClick(null, modal), false);
 assert.doesNotMatch(src, /if \(ev\.target === modal\) closeForm\(\)/);
 assert.match(src, /shouldCloseMcpModalOnOverlayClick\(ev\.target, modal\)/);
+assert.match(src, /cancelBtn\.onclick = \(\) => closeForm\(\)/);
+assert.match(src, /modalClose\.onclick = \(\) => closeForm\(\)/);
 
 assert.deepEqual(planMcpSave({ editing: null, name: "amap", taken: ["amap"] }), {
   action: "add",

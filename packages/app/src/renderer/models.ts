@@ -1210,9 +1210,8 @@ export function attachModelsLibrary(
 
   cancelBtn.onclick = () => closeForm();
   modalClose.addEventListener("click", () => closeForm());
-  modal.addEventListener("click", (ev) => {
-    if (ev.target === modal) closeForm();
-  });
+  // Backdrop clicks must not close this form: a drag-select that ends on the
+  // dimmed <dialog> area would otherwise discard unsaved fields.
   // Esc fires cancel on a native dialog. Clean up before it closes so focus can
   // return to the button behind the modal.
   modal.addEventListener("cancel", (ev) => {
