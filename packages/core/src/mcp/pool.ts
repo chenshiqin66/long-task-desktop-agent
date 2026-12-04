@@ -1,4 +1,5 @@
 import { persistLongToolResult } from "../tools/toolReceipt.js";
+import { amapKeyFromUrl, buildAmapGeo, isAmapTool } from "./amapGeo.js";
 import type { Tool, ToolContext, ToolResult } from "../tools/types.js";
 import { exposeToolName } from "./names.js";
 import { openMcpSession, type OpenedMcp } from "./connect.js";
@@ -101,6 +102,16 @@ export class McpPool implements McpToolSource {
       }
     }
     return tools;
+  }
+
+  /** Web service key of a configured Amap MCP server, for the basemap. No URL is exposed. */
+  amapKey(): string | null {
+    for (const config of this.configs) {
+      if (config.transport !== "http" || !config.url.includes("amap")) continue;
+      const key = amapKeyFromUrl(config.url);
+      if (key) return key;
+    }
+    return null;
   }
 
   autoAllows(toolName: string): boolean {
@@ -383,7 +394,22 @@ export class McpPool implements McpToolSource {
     }
     const result = await slot.opened.call(remote, args, ctx.signal, ctx.bashTimeoutMs);
     const content = redactSecrets(result.text, secretsOf(config));
-    return persistLongToolResult(ctx, exposed, { content, is_error: result.isError });
+    // Parse before receipt-ization: a long POI list is replaced by a short note,
+    // and its coordinates would be lost for good.
+    const map = isAmapTool(remote)
+      ? await buildAmapGeo({
+          remote,
+          args,
+          text: result.text,
+          key: config.transport === "http" ? amapKeyFromUrl(config.url) : null,
+          signal: ctx.signal,
+        })
+      : null;
+    return persistLongToolResult(ctx, exposed, {
+      content,
+      is_error: result.isError,
+      ...(map ? { map } : {}),
+    });
   }
 
   private emit(): void {

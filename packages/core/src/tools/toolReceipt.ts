@@ -116,5 +116,6 @@ export async function persistLongToolResult(
   return {
     content: composeReceipt(note, opts?.preview ?? "", rel),
     is_error: result.is_error,
+    ...(result.map ? { map: result.map } : {}),
   };
 }

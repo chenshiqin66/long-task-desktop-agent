@@ -11,7 +11,8 @@
   },
   "dependencies": {
     "@agent/core": "0.3.0",
-    "koffi": "^3.3.7"
+    "koffi": "^3.3.7",
+    "mermaid": "12.4.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

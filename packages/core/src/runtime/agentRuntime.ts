@@ -5,6 +5,7 @@ import type {
   AudioMime,
   ImageAttachment,
   ImageMime,
+  MapPayload,
   Message,
   RuntimeEvent,
   SessionMeta,
@@ -82,6 +83,7 @@ import {
   buildSystemContent,
   type SystemContentInput,
 } from "../context/assemble.js";
+import { mergeMapPayloads } from "../mcp/amapGeo.js";
 import { projectAuditMessages, toolsFingerprint } from "../context/auditContext.js";
 import { prepareContext } from "../context/lifecycle.js";
 import { SUMMARY_MAX_TOKENS } from "../context/summaryPrompt.js";
@@ -412,6 +414,8 @@ export class AgentRuntime {
   /** stop: cancel, max steps, or storage error. completed: the model stopped and a receipt may continue. */
   private turnOutcome: "stop" | "completed" = "stop";
   private turnDoneEmitted = false;
+  /** Map data collected from Amap MCP tool results in this turn, attached to the final answer. */
+  private turnMap: MapPayload | null = null;
   /** True only while the loop is leaving because the queue looked empty. */
   private exiting = false;
   private exitWake = false;
@@ -1428,6 +1432,7 @@ export class AgentRuntime {
     if (await this.routeByKind(sessionId, turn_id)) return;
     this.pinTurnTools();
     await this.loadTurnMemory();
+    this.turnMap = null;
     this.compactAttempts = 0;
     this.contextWarned = false;
     this.compactThrashWarned = false;
@@ -1744,6 +1749,7 @@ export class AgentRuntime {
         const storedCalls = toolCalls.length
           ? await toolCallsForStorage({ workspacePath: this.workspacePath, sessionId }, toolCalls)
           : undefined;
+        const finalMap = toolCalls.length === 0 ? this.turnMap : null;
         const assistantMsg: Message = {
           id: assistantMsgId,
           session_id: sessionId,
@@ -1752,9 +1758,14 @@ export class AgentRuntime {
           content: assistantText,
           tool_calls: storedCalls,
           trace_id: assistantTraceId,
+          ...(finalMap ? { map: finalMap } : {}),
           created_at: nowIso(),
         };
         if (!(await this.persistMessage(turn_id, assistantMsg))) return;
+        if (finalMap) {
+          this.turnMap = null;
+          this.emit({ type: "map_view", turn_id, message_id: assistantMsgId, map: finalMap });
+        }
         if (
           !(await this.persistTrace(turn_id, {
             id: assistantTraceId,
@@ -3066,6 +3077,7 @@ export class AgentRuntime {
     detail: Record<string, unknown>,
     requestId?: string,
   ): Promise<"ok" | "storage_failed"> {
+    if (result.map) this.turnMap = mergeMapPayloads(this.turnMap, result.map);
     let startId = requestId;
     if (!startId) {
       const started = await this.persistToolCallStart(sessionId, turn_id, tc);

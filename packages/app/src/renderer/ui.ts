@@ -1,4 +1,8 @@
 import { formatMarkdown, linkifyPlainText } from "./markdown.js";
+import { enhanceMermaidBlocks } from "./mermaidBlocks.js";
+import { enhanceSvgBlocks } from "./svgBlocks.js";
+import { enhanceMapBlocks, renderAnswerMap } from "./mapBlocks.js";
+import type { MapPayload } from "./mapData.js";
 import { errorSummary } from "./errorSummary.js";
 import { shouldReleaseStuck } from "./stickyTurns.js";
 import { bindMessageCollapse, refreshMessageCollapse } from "./messageCollapse.js";
@@ -58,6 +62,9 @@ export function setRichText(node: HTMLElement, text: string, rich: boolean): voi
     // Keep source markdown so we can re-render after renderer/CSS upgrades.
     node.dataset.rawMd = text;
     node.innerHTML = formatMarkdown(text);
+    enhanceMermaidBlocks(node);
+    enhanceSvgBlocks(node);
+    enhanceMapBlocks(node);
   } else {
     delete node.dataset.rawMd;
     node.textContent = text;
@@ -608,6 +615,22 @@ export function removeLastTranscriptNodes(container: HTMLElement, count: number)
 
 export function setToolDetailContent(node: HTMLElement, detail: string): void {
   node.innerHTML = linkifyPlainText(detail);
+}
+
+/** Append a map container to an assistant bubble, right after its text body. */
+export function appendMessageMap(body: HTMLElement, map: MapPayload): void {
+  const msg = body.closest(".msg");
+  if (!(msg instanceof HTMLElement)) return;
+  msg.querySelector(":scope > .msg-map")?.remove();
+  const row = el("div", { class: "msg-map" });
+  if (map.title) {
+    const title = el("div", { class: "msg-map-title" }, map.title);
+    row.append(title);
+  }
+  const canvas = el("div", { class: "md-map-diagram" });
+  row.append(canvas);
+  msg.insertAdjacentElement("afterend", row);
+  renderAnswerMap(canvas, map);
 }
 
 function isAskToolTitle(title: string): boolean {

@@ -18,15 +18,94 @@ export function formatMarkdown(src: string): string {
   let m: RegExpExecArray | null;
   let last = 0;
   while ((m = fence.exec(escaped))) {
-    parts.push(proseMd(escaped.slice(last, m.index)));
+    parts.push(proseWithInlineSvg(escaped.slice(last, m.index)));
     const lang = (m[1] || "").trim();
-    parts.push(
-      `<pre class="md-code"><code class="lang-${escapeHtml(lang)}">${m[2]}</code></pre>`,
-    );
+    const langId = fenceLanguage(lang);
+    if (langId === "mermaid") {
+      parts.push(renderMermaidFence(m[2]));
+    } else if (langId === "svg") {
+      parts.push(renderSvgFence(m[2]));
+    } else if (langId === "map" || langId === "amap") {
+      parts.push(renderMapFence(m[2], langId));
+    } else {
+      parts.push(
+        `<pre class="md-code"><code class="lang-${escapeHtml(lang)}">${m[2]}</code></pre>`,
+      );
+    }
+    last = m.index + m[0].length;
+  }
+  parts.push(proseWithInlineSvg(escaped.slice(last)));
+  return parts.join("");
+}
+
+function fenceLanguage(info: string): string {
+  return (info.trim().split(/\s+/)[0] ?? "").toLowerCase();
+}
+
+/** Tabs plus source/diagram panes. Diagram SVG is filled in later by enhanceMermaidBlocks. */
+function renderFigureFence(
+  kind: "svg" | "map",
+  lang: string,
+  escapedSource: string,
+  label: string,
+): string {
+  const tab = `data-${kind}-tab`;
+  const pane = `data-${kind}-pane`;
+  return [
+    `<div class="md-${kind}">`,
+    `<div class="md-${kind}-tabs" role="tablist" aria-label="${label}">`,
+    `<button type="button" class="md-${kind}-tab" role="tab" ${tab}="code" aria-selected="false">代码</button>`,
+    `<button type="button" class="md-${kind}-tab is-active" role="tab" ${tab}="diagram" aria-selected="true">图形</button>`,
+    `</div>`,
+    `<div class="md-${kind}-pane" ${pane}="code" role="tabpanel" hidden>`,
+    `<pre class="md-code"><code class="lang-${escapeHtml(lang)}">${escapedSource}</code></pre>`,
+    `</div>`,
+    `<div class="md-${kind}-pane is-active" ${pane}="diagram" role="tabpanel">`,
+    `<div class="md-${kind}-diagram" data-${kind}-pending="1"></div>`,
+    `</div>`,
+    `</div>`,
+  ].join("");
+}
+
+function renderSvgFence(escapedSource: string): string {
+  return renderFigureFence("svg", "svg", escapedSource, "SVG 图");
+}
+
+function renderMapFence(escapedSource: string, lang: string): string {
+  return renderFigureFence("map", lang, escapedSource, "地图");
+}
+
+const INLINE_SVG_RE = /&lt;svg\b[\s\S]*?&lt;\/svg\s*&gt;/gi;
+
+function proseWithInlineSvg(escaped: string): string {
+  const parts: string[] = [];
+  const re = new RegExp(INLINE_SVG_RE);
+  let m: RegExpExecArray | null;
+  let last = 0;
+  while ((m = re.exec(escaped))) {
+    parts.push(proseMd(escaped.slice(last, m.index)));
+    parts.push(renderSvgFence(m[0]));
     last = m.index + m[0].length;
   }
   parts.push(proseMd(escaped.slice(last)));
   return parts.join("");
+}
+
+function renderMermaidFence(escapedSource: string): string {
+  return [
+    `<div class="md-mermaid">`,
+    `<div class="md-mermaid-tabs" role="tablist" aria-label="Mermaid 图">`,
+    `<button type="button" class="md-mermaid-tab" role="tab" data-mermaid-tab="code" aria-selected="false">代码</button>`,
+    `<button type="button" class="md-mermaid-tab is-active" role="tab" data-mermaid-tab="diagram" aria-selected="true">图形</button>`,
+    `</div>`,
+    `<div class="md-mermaid-pane" data-mermaid-pane="code" role="tabpanel" hidden>`,
+    `<pre class="md-code"><code class="lang-mermaid">${escapedSource}</code></pre>`,
+    `</div>`,
+    `<div class="md-mermaid-pane is-active" data-mermaid-pane="diagram" role="tabpanel">`,
+    `<div class="md-mermaid-diagram" data-mermaid-pending="1"></div>`,
+    `</div>`,
+    `</div>`,
+  ].join("");
 }
 
 const AUTO_LINK_RE =

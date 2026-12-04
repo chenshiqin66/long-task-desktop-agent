@@ -1203,6 +1203,7 @@ app.whenReady().then(async () => {
     const err = await shell.openPath(home);
     if (err) throw new Error(err);
   });
+  ipcMain.handle("agent:getAmapKey", async () => mcpPool.amapKey());
   ipcMain.handle("agent:getConfig", async () => {
     const stored = await loadStoredConfig();
     return stored ? normalizeStoredConfig(stored) : null;

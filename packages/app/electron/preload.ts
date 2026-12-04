@@ -161,6 +161,7 @@ contextBridge.exposeInMainWorld("agent", {
   openHomeDir: () => ipcRenderer.invoke("agent:openHomeDir"),
   getConfig: () => ipcRenderer.invoke("agent:getConfig"),
   saveConfig: (cfg: unknown) => ipcRenderer.invoke("agent:saveConfig", cfg),
+  getAmapKey: () => ipcRenderer.invoke("agent:getAmapKey"),
   localTargetsExist: (targets: string[]) => ipcRenderer.invoke("agent:localTargetsExist", targets),
   openExternal: (target: string) => ipcRenderer.invoke("agent:openExternal", target),
   browserShow: (box: { x: number; y: number; width: number; height: number }) =>

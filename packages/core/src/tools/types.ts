@@ -1,9 +1,12 @@
 import type { MemoryStore } from "../memory/store.js";
 import type { PathPolicy } from "../pathPolicy.js";
+import type { MapPayload } from "../types.js";
 
 export interface ToolResult {
   content: string;
   is_error: boolean;
+  /** Structured map derived from an Amap MCP result. Not sent to the model. */
+  map?: MapPayload;
 }
 
 export interface ToolDefinition {

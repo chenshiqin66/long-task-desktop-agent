@@ -5,6 +5,21 @@ import type { VideoModelOptions } from "./config/videoOptions.js";
 
 export type Role = "system" | "user" | "assistant" | "tool";
 
+/** A drawable map attached to the final answer. Coordinates only, no secrets. */
+export interface MapPoint {
+  lng: number;
+  lat: number;
+}
+export interface MapMarker extends MapPoint {
+  title?: string;
+}
+export interface MapPayload {
+  kind: "geo" | "poi" | "route";
+  markers: MapMarker[];
+  path?: MapPoint[];
+  title?: string;
+}
+
 export interface ToolCall {
   id: string;
   type: "function";
@@ -59,6 +74,8 @@ export interface Message {
   images?: ImageAttachment[];
   videos?: VideoAttachment[];
   audios?: AudioAttachment[];
+  /** Map derived from Amap MCP tool results in this turn. Not sent to the model. */
+  map?: MapPayload;
   name?: string;
   tool_call_id?: string;
   tool_calls?: ToolCall[];
@@ -164,6 +181,7 @@ export type RuntimeEvent =
   | { type: "generated_images"; turn_id: string; message_id: string; images: ImageAttachment[] }
   | { type: "generated_videos"; turn_id: string; message_id: string; videos: VideoAttachment[] }
   | { type: "generated_audios"; turn_id: string; message_id: string; audios: AudioAttachment[] }
+  | { type: "map_view"; turn_id: string; message_id: string; map: MapPayload }
   | {
       type: "context_warning";
       turn_id: string;

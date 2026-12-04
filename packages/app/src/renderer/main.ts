@@ -18,9 +18,11 @@ import {
   refreshStickyTurns,
   setRichText,
   setToolDetailContent,
+  appendMessageMap,
   mediaSrcOf,
   type MediaSrc,
 } from "./ui.js";
+import type { MapPayload } from "./mapData.js";
 import { defaultMediaFileName, parseDataUrl } from "../mediaExport.js";
 import { beginRun, decideEvent, idleGate, type RunGate } from "./runEventGate.js";
 import {
@@ -154,6 +156,7 @@ declare global {
           images?: Array<{ id?: string; mime?: string; path: string }>;
           videos?: Array<{ id?: string; mime?: string; path: string }>;
           audios?: Array<{ id?: string; mime?: string; path: string }>;
+          map?: MapPayload;
           created_at?: string;
         }>
       >;
@@ -202,6 +205,7 @@ declare global {
           images?: Array<{ id?: string; mime?: string; path: string }>;
           videos?: Array<{ id?: string; mime?: string; path: string }>;
           audios?: Array<{ id?: string; mime?: string; path: string }>;
+          map?: MapPayload;
           created_at?: string;
         }>
       >;
@@ -335,6 +339,7 @@ declare global {
       openHomeDir(): Promise<void>;
       getConfig(): Promise<any>;
       saveConfig(cfg: any): Promise<void>;
+      getAmapKey(): Promise<string | null>;
       localTargetsExist(targets: string[]): Promise<Record<string, boolean>>;
       openExternal(target: string): Promise<{ ok: boolean; error?: string }>;
       browserShow(box: { x: number; y: number; width: number; height: number }): void;
@@ -3431,13 +3436,14 @@ async function loadCurrent(): Promise<void> {
             ...(videoUrls.length ? { videos: videoUrls } : {}),
             ...(audioUrls.length ? { audios: audioUrls } : {}),
           });
+          if (m.map) appendMessageMap(body, m.map);
           body.closest(".msg")?.classList.add("is-cancelled");
         } else {
           openQuestion = null;
           const urls = await imageDataUrls(workspace, sessionId, m.images);
           const videoUrls = await videoDataUrls(workspace, sessionId, m.videos);
           const audioUrls = await audioDataUrls(workspace, sessionId, m.audios);
-          appendMessage(into, "assistant", m.content, {
+          const body = appendMessage(into, "assistant", m.content, {
             rich: true,
             messageId: m.id,
             at: m.created_at,
@@ -3445,6 +3451,7 @@ async function loadCurrent(): Promise<void> {
             ...(videoUrls.length ? { videos: videoUrls } : {}),
             ...(audioUrls.length ? { audios: audioUrls } : {}),
           });
+          if (m.map) appendMessageMap(body, m.map);
         }
       } else if (m.role === "user" && m.name === "task-notification") {
         if (openQuestion) closeUnanswered();
@@ -5964,6 +5971,12 @@ window.agent.onMemoryEvent((e) => {
   appendMemorySaved(container, e, { turnRunning, openMemory: () => openMemoryPage("memories") });
 });
 
+function findAssistantBodyByMessageId(host: HTMLElement, id: string): HTMLElement | null {
+  const msg = host.querySelector(`.msg.assistant[data-message-id="${CSS.escape(id)}"]`);
+  const body = msg?.querySelector(":scope > .msg-body");
+  return body instanceof HTMLElement ? body : null;
+}
+
 window.agent.onEvent((e) => {
   if (e.type === "session_title") {
     if (currentSessionId === e.session_id && (!e.workspace || sameWorkspace(viewWorkspace, e.workspace))) {
@@ -6034,6 +6047,16 @@ window.agent.onEvent((e) => {
         showGeneratingSpeechPlaceholder(run, host);
       }
       showRunStatus(PHASE_LABEL[e.phase] ?? e.phase, run);
+      return;
+    }
+    if (e.type === "map_view" && e.map && typeof e.message_id === "string") {
+      const host = onScreen ? messagesEl : ensureSessionView(runKeyOf(workspace, sessionId)).holder;
+      const body = findAssistantBodyByMessageId(host, e.message_id) ?? run.streamingEl;
+      if (body instanceof HTMLElement) {
+        const msg = body.closest(".msg");
+        if (msg instanceof HTMLElement) msg.dataset.messageId = e.message_id;
+        appendMessageMap(body, e.map);
+      }
       return;
     }
     if (e.type === "generated_images" && Array.isArray(e.images)) {
