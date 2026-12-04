@@ -129,4 +129,48 @@ describe("SessionStore", () => {
     const list = await store.listSessions();
     expect(list.find((m) => m.session_id === meta.session_id)).toBeUndefined();
   });
+
+  it("getMeta throws Session not found when the session is missing", async () => {
+    await expect(store.getMeta("sess_missing")).rejects.toThrow("Session not found: sess_missing");
+  });
+
+  it("updateMeta, renameSession, and appendMessage leave valid JSON in meta.json", async () => {
+    const created = await store.createSession("start");
+    const path = join(workspace, ".agent", "sessions", created.session_id, "meta.json");
+    created.title = "touched";
+    await store.updateMeta(created);
+    expect(JSON.parse(await readFile(path, "utf8")).title).toBe("touched");
+    await store.renameSession(created.session_id, "renamed");
+    const renamed = JSON.parse(await readFile(path, "utf8"));
+    expect(renamed.title).toBe("renamed");
+    expect(renamed.session_id).toBe(created.session_id);
+    await store.appendMessage({
+      id: newId("msg"),
+      session_id: created.session_id,
+      turn_id: newId("turn"),
+      role: "user",
+      content: "hello",
+      created_at: nowIso(),
+    });
+    const afterAppend = JSON.parse(await readFile(path, "utf8"));
+    expect(afterAppend.session_id).toBe(created.session_id);
+    expect(typeof afterAppend.updated_at).toBe("string");
+  });
+
+  it("loads a session from the workspace that contains it, not from another workspace", async () => {
+    const otherPath = await mkdtemp(join(tmpdir(), "agent-ws-other-"));
+    try {
+      const other = new SessionStore(otherPath);
+      const meta = await store.createSession("here");
+      await expect(other.getMeta(meta.session_id)).rejects.toThrow(
+        `Session not found: ${meta.session_id}`,
+      );
+      await expect(store.getMeta(meta.session_id)).resolves.toMatchObject({
+        session_id: meta.session_id,
+        title: "here",
+      });
+    } finally {
+      await rm(otherPath, { recursive: true, force: true });
+    }
+  });
 });

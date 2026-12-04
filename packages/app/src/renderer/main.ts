@@ -88,6 +88,7 @@ import {
 } from "./runStatus.js";
 import { paintAddButtons } from "./addButton.js";
 import { sessionSidebarMark } from "./sessionSidebarMark.js";
+import { sessionLogLoad } from "./sessionLogLoad.js";
 import { installTooltips } from "./tooltip.js";
 import { attachComposerResize } from "./composerResize.js";
 import { attachComposerCollapse, type ComposerCollapse } from "./composerCollapse.js";
@@ -1364,20 +1365,18 @@ function hideStoreDock(): void {
 
 /** Read one log file. Opening a session does not call this. */
 async function refreshStorePart(sessionId: string, part: StoreTab): Promise<void> {
-  if (!sessionId || !window.agent?.loadSessionArtifacts) return;
-  const workspace = viewWorkspace;
+  const target = sessionLogLoad(sessionId, viewWorkspace);
+  if (!target || !window.agent?.loadWorkspaceArtifacts) return;
+  const workspace = target.workspace;
   if (loadedStorePart(part) != null && sessionArtifacts?.sessionId === sessionId && sameViewWorkspace(workspace)) return;
-  const key = `${workspace ?? ""}\0${sessionId}\0${part}`;
+  const key = `${workspace}\0${sessionId}\0${part}`;
   if (storeInflight.has(key)) return;
   const ticket = {};
   storeInflight.set(key, ticket);
   storeLoading = true;
   const epoch = storeDockEpoch;
   try {
-    const piece =
-      workspace && !sameWorkspace(workspace, activeWorkspace)
-        ? await window.agent.loadWorkspaceArtifacts(workspace, sessionId, part)
-        : await window.agent.loadSessionArtifacts(sessionId, part);
+    const piece = await window.agent.loadWorkspaceArtifacts(workspace, sessionId, part);
     if (epoch !== storeDockEpoch || currentSessionId !== sessionId || !sameViewWorkspace(workspace)) return;
     const bundle =
       sessionArtifacts && sessionArtifacts.sessionId === sessionId && sameViewWorkspace(sessionArtifacts.workspace)

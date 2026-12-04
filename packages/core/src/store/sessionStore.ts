@@ -1,4 +1,5 @@
 import { mkdir, readFile, writeFile, readdir, appendFile, access, rm } from "node:fs/promises";
+import { replaceFile } from "./fileLock.js";
 import { join, resolve, sep } from "node:path";
 import { newId, nowIso } from "../ids.js";
 import type {
@@ -109,7 +110,7 @@ export class SessionStore {
       updated_at: now,
       title,
     };
-    await writeFile(join(dir, "meta.json"), JSON.stringify(meta, null, 2), "utf8");
+    await replaceFile(join(dir, "meta.json"), JSON.stringify(meta, null, 2));
     await writeFile(join(dir, "messages.jsonl"), "", "utf8");
     await writeFile(join(dir, "trace.jsonl"), "", "utf8");
     await writeFile(join(dir, "context.jsonl"), "", "utf8");
@@ -130,7 +131,7 @@ export class SessionStore {
   async updateMeta(meta: SessionMeta, opts?: { touch?: boolean }): Promise<void> {
     if (opts?.touch !== false) meta.updated_at = nowIso();
     const path = join(sessionDir(this.workspacePath, meta.session_id), "meta.json");
-    await writeFile(path, JSON.stringify(meta, null, 2), "utf8");
+    await replaceFile(path, JSON.stringify(meta, null, 2));
   }
 
   async renameSession(
