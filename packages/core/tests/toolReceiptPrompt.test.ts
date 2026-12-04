@@ -26,6 +26,9 @@ describe("tool receipt prompts", () => {
     expect(prompt).toContain("2000");
     expect(prompt).toContain("20,000");
     expect(prompt).toMatch(/truncated capture/i);
+    expect(prompt).toContain("50 MB");
+    expect(prompt).toMatch(/does not apply to shell/i);
+    expect(prompt).toMatch(/20% from the start/i);
     expect(prompt).not.toContain("read, web_search, list, and glob return a receipt, not the full body");
     expect(prompt).toMatch(/first read result already includes a preview/i);
     expect(prompt).toMatch(/do not reread that same range/i);
@@ -53,9 +56,11 @@ describe("tool receipt prompts", () => {
     expect(texts).toMatch(/receipt/i);
     expect(texts).toMatch(/offset/i);
     expect(texts).toContain("300");
-    expect(shellTool.definition.description).toMatch(/truncated capture/i);
-    expect(shellTool.definition.description).toContain("20,000");
-    expect(shellTool.definition.description).not.toContain("the full output is saved on disk");
+    expect(shellTool.definition.description).not.toMatch(/truncated capture/i);
+    expect(shellTool.definition.description).toMatch(/not limited by the 20,000-character tool output cap/i);
+    expect(shellTool.definition.description).toContain("50 MB");
+    expect(shellTool.definition.description).toMatch(/complete stdout and stderr/i);
+    expect(shellTool.definition.description).toMatch(/20% from the start/i);
     expect(runSkillScriptTool.definition.description).toMatch(/truncated capture/i);
     expect(runSkillScriptTool.definition.description).toContain("20,000");
     expect(runSkillScriptTool.definition.description).not.toContain("the full output is saved on disk");

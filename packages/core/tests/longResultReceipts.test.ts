@@ -127,26 +127,40 @@ describe("long tool result receipts", () => {
       ctx,
     );
     expect(result.is_error).toBe(false);
-    expect(result.content).not.toContain("Y".repeat(80));
+    expect(result.content).toMatch(/Full output saved at:/);
+    expect(result.content).toMatch(/To read more, call read with offset and limit/);
+    expect(result.content).toContain("Y".repeat(80));
+    expect(result.content).not.toContain("Y".repeat(2500));
     const rel = savedPath(result.content);
     expect(rel).toContain("shell-call_shell.txt");
+    expect(rel.startsWith(".agent/sessions/sess-long/tool-results/")).toBe(true);
+    expect(rel).not.toContain("subagents/");
     const saved = await readFile(join(ctx.workspacePath, rel), "utf8");
-    expect(saved).toContain("Y".repeat(80));
+    expect(saved.replace(/[\r\n]/g, "")).toContain("Y".repeat(2500));
+    expect(saved).not.toMatch(/\[truncated\]/);
     expect(saved.length).toBeGreaterThan(2000);
+    expect(result.content.length).toBeLessThan(saved.length);
   });
 
-  it("receipts an already capped shell capture instead of returning the captured body", async () => {
+  it("receipts complete long shell output with a 2000-character preview, not a truncated capture", async () => {
     const ctx = await makeCtx("call_shell_cap");
     workspaces.push(ctx.workspacePath);
-    const captured = `${"x".repeat(2490)}\n...[truncated]`;
-    const result = await persistLongToolResult(ctx, "shell", { content: captured, is_error: false });
+    const command =
+      process.platform === "win32" ? "Write-Output ('x' * 2490)" : "printf '%s' \"$(python3 -c 'print(\"x\"*2490)')\"";
+    const result = await shellTool.execute(
+      { kind: process.platform === "win32" ? "powershell" : "bash", command },
+      ctx,
+    );
     expect(result.is_error).toBe(false);
-    expect(result.content).not.toMatch(/x{40}/);
+    expect(result.content).toMatch(/Full output saved at:/);
+    expect(result.content).toContain("x".repeat(80));
+    expect(result.content).not.toContain("x".repeat(2490));
+    expect(result.content).not.toMatch(/\[truncated\]/);
     const rel = savedPath(result.content);
     expect(rel).toContain("shell-call_shell_cap.txt");
     const saved = await readFile(join(ctx.workspacePath, rel), "utf8");
-    expect(saved).toBe(captured);
-    expect(saved).toMatch(/truncated/);
+    expect(saved.replace(/[\r\n]/g, "")).toContain("x".repeat(2490));
+    expect(saved).not.toMatch(/\[truncated\]/);
     expect(result.content.length).toBeLessThan(saved.length);
   });
 

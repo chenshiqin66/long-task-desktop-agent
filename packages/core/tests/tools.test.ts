@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtemp, writeFile, mkdir, readFile, symlink } from "node:fs/promises";
+import { mkdtemp, writeFile, mkdir, readFile, symlink, access } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setSkillEnabled } from "../src/skills/installedSkills.js";
@@ -10,6 +10,13 @@ import {
   SHELL_TOOL_NAME,
   truncateOutput,
 } from "../src/tools/host.js";
+import {
+  wrapShellOutputChunk,
+  buildShellPreview,
+  SHELL_PREVIEW_MAX_CHARS,
+  SHELL_WRAP_LINE_CHARS,
+} from "../src/tools/bash.js";
+import { READ_MAX_LINE_CHARS } from "../src/tools/read.js";
 import type { ToolContext } from "../src/tools/types.js";
 import { toolsForSubagent } from "../src/tools/agentTool.js";
 import { rmWorkspace } from "./rmWorkspace.js";
@@ -515,19 +522,168 @@ describe("tools", () => {
     expect(truncateOutput("abcdefghij", 5)).toContain("truncated");
   });
 
+  it("wraps shell artifact lines at the read per-line cap", () => {
+    expect(SHELL_WRAP_LINE_CHARS).toBe(READ_MAX_LINE_CHARS);
+    const wrapped = wrapShellOutputChunk("Z".repeat(2500), 0);
+    const lines = wrapped.text.split("\n").filter((line) => line.length > 0);
+    expect(lines[0]?.length).toBe(2000);
+    expect(lines[1]?.length).toBe(500);
+    expect(Math.max(...lines.map((line) => line.length))).toBeLessThanOrEqual(READ_MAX_LINE_CHARS);
+  });
+
+  it("builds a 2000-character shell preview with about 20% head and 80% tail", () => {
+    const head = "H".repeat(400) + "M".repeat(100);
+    const tail = "M".repeat(100) + "T".repeat(1600);
+    const preview = buildShellPreview(head, tail, 10_000);
+    expect(preview.startsWith("H".repeat(400))).toBe(true);
+    expect(preview.endsWith("T".repeat(1597) ) || preview.endsWith("T".repeat(1600))).toBe(true);
+    expect(preview).toContain("\n…\n");
+    expect(preview.length).toBeLessThanOrEqual(SHELL_PREVIEW_MAX_CHARS);
+    expect(buildShellPreview("short", "", 5)).toBe("short");
+  });
+
+  it("shell leaves short output inline and does not create a tool-results file", async () => {
+    const command = process.platform === "win32" ? "Write-Output 'SHORT_OK'" : "printf 'SHORT_OK'";
+    const r = await host.execute(SHELL_TOOL_NAME, shellPayload(command), {
+      ...ctx,
+      sessionId: "sess-short",
+      toolCallId: "call_short",
+    });
+    expect(r.is_error).toBe(false);
+    expect(r.content).toContain("SHORT_OK");
+    expect(r.content).not.toMatch(/Full output saved at:/);
+    await expect(
+      readFile(join(workspace, ".agent/sessions/sess-short/tool-results/shell-call_short.txt"), "utf8"),
+    ).rejects.toThrow();
+  });
+
   it(
-    "bash kills and returns truncated output once stream exceeds maxToolOutputChars",
+    "shell does not kill a finite long command because of maxToolOutputChars",
     async () => {
       const started = Date.now();
-      const r = await host.execute(SHELL_TOOL_NAME, shellPayload(process.platform === "win32" ? "while ($true) { Write-Output x }" : "yes x",),
-        { ...ctx, maxToolOutputChars: 500, bashTimeoutMs: 8_000 },
-      );
+      const command =
+        process.platform === "win32" ? "Write-Output ('Y' * 3000)" : "printf '%s' \"$(python3 -c 'print(\"Y\"*3000)')\"";
+      const r = await host.execute(SHELL_TOOL_NAME, shellPayload(command), {
+        ...ctx,
+        sessionId: "sess-cap",
+        toolCallId: "call_cap",
+        maxToolOutputChars: 100,
+        bashTimeoutMs: 8_000,
+      });
       const elapsed = Date.now() - started;
       expect(elapsed).toBeLessThan(5_000);
       expect(r.is_error).toBe(false);
-      expect(r.content).toMatch(/x/);
-      expect(r.content.endsWith("\n...[truncated]")).toBe(true);
-      expect(r.content.length).toBeLessThanOrEqual(500 + "\n...[truncated]".length + 5);
+      expect(r.content).toMatch(/Full output saved at:/);
+      expect(r.content).toMatch(/To read more, call read with offset and limit/);
+      expect(r.content).not.toMatch(/\[truncated\]/);
+      expect(r.content).not.toContain("Y".repeat(3000));
+      expect(r.content).toContain("Y".repeat(80));
+      const rel = ".agent/sessions/sess-cap/tool-results/shell-call_cap.txt";
+      expect(r.content).toContain(rel);
+      const saved = await readFile(join(workspace, rel), "utf8");
+      expect(saved.replace(/[\r\n]/g, "")).toContain("Y".repeat(3000));
+      expect(saved).not.toMatch(/\[truncated\]/);
+      expect(r.content.length).toBeLessThan(saved.length);
+    },
+    15_000,
+  );
+
+  it(
+    "shell stops at an injected output byte limit and receipts a partial capture",
+    async () => {
+      const command =
+        process.platform === "win32"
+          ? "1..80 | ForEach-Object { Write-Output ('N' * 200) }"
+          : "python3 -c 'print((\"N\"*200+\"\\n\")*80)'";
+      const r = await host.execute(SHELL_TOOL_NAME, shellPayload(command), {
+        ...ctx,
+        sessionId: "sess-size",
+        toolCallId: "call_size",
+        bashTimeoutMs: 8_000,
+        shellMaxOutputBytes: 4_096,
+      });
+      expect(r.is_error).toBe(true);
+      expect(r.content).toMatch(/size limit/i);
+      expect(r.content).toMatch(/not complete/i);
+      expect(r.content).toMatch(/Full output saved at:/);
+      expect(r.content).toContain("N");
+      const rel = ".agent/sessions/sess-size/tool-results/shell-call_size.txt";
+      const saved = await readFile(join(workspace, rel), "utf8");
+      expect(saved).toContain("N");
+      expect(Buffer.byteLength(saved, "utf8")).toBeLessThanOrEqual(4_096);
+      expect(r.content.length).toBeLessThan(saved.length + 500);
+    },
+    15_000,
+  );
+
+  it(
+    "shell wraps long lines in the saved artifact",
+    async () => {
+      const command =
+        process.platform === "win32" ? "Write-Output ('Z' * 2500)" : "printf '%s' \"$(python3 -c 'print(\"Z\"*2500)')\"";
+      const r = await host.execute(SHELL_TOOL_NAME, shellPayload(command), {
+        ...ctx,
+        sessionId: "sess-wrap",
+        toolCallId: "call_wrap",
+        bashTimeoutMs: 8_000,
+      });
+      expect(r.is_error).toBe(false);
+      const rel = ".agent/sessions/sess-wrap/tool-results/shell-call_wrap.txt";
+      expect(r.content).toContain(rel);
+      const saved = await readFile(join(workspace, rel), "utf8");
+      const lines = saved.split(/\r?\n/);
+      expect(Math.max(0, ...lines.map((line) => line.length))).toBeLessThanOrEqual(READ_MAX_LINE_CHARS);
+      expect(saved.replace(/[\r\n]/g, "")).toContain("Z".repeat(2500));
+    },
+    15_000,
+  );
+
+  it(
+    "shell writes both stdout and stderr into the saved artifact",
+    async () => {
+      const command =
+        process.platform === "win32"
+          ? "Write-Output ('S' * 1500); [Console]::Error.WriteLine(('E' * 1500))"
+          : "printf '%s' \"$(python3 -c 'print(\"S\"*1500)')\"; printf '%s' \"$(python3 -c 'print(\"E\"*1500)')\" >&2";
+      const r = await host.execute(SHELL_TOOL_NAME, shellPayload(command), {
+        ...ctx,
+        sessionId: "sess-std",
+        toolCallId: "call_std",
+        bashTimeoutMs: 8_000,
+      });
+      expect(r.is_error).toBe(false);
+      const rel = ".agent/sessions/sess-std/tool-results/shell-call_std.txt";
+      expect(r.content).toContain(rel);
+      const saved = await readFile(join(workspace, rel), "utf8");
+      expect(saved).toContain("S".repeat(80));
+      expect(saved).toContain("E".repeat(80));
+    },
+    15_000,
+  );
+
+  it(
+    "shell preview keeps the head and tail of a long command",
+    async () => {
+      const command =
+        process.platform === "win32"
+          ? "Write-Output ('HEADSTART' + ('m' * 6000) + 'TAILEND')"
+          : "printf '%s' \"$(python3 -c 'print(\"HEADSTART\"+(\"m\"*6000)+\"TAILEND\")')\"";
+      const r = await host.execute(SHELL_TOOL_NAME, shellPayload(command), {
+        ...ctx,
+        sessionId: "sess-prev",
+        toolCallId: "call_prev",
+        bashTimeoutMs: 8_000,
+      });
+      expect(r.is_error).toBe(false);
+      expect(r.content).toContain("HEADSTART");
+      expect(r.content).toContain("TAILEND");
+      const ms = (r.content.match(/m/g) ?? []).length;
+      expect(ms).toBeGreaterThan(100);
+      expect(ms).toBeLessThan(6000);
+      const rel = ".agent/sessions/sess-prev/tool-results/shell-call_prev.txt";
+      const saved = await readFile(join(workspace, rel), "utf8");
+      expect(saved.replace(/[\r\n]/g, "")).toContain("HEADSTART" + "m".repeat(6000) + "TAILEND");
+      expect(r.content.length).toBeLessThan(saved.length);
     },
     15_000,
   );
@@ -567,22 +723,35 @@ describe("tools", () => {
 
   it("bash cancel keeps output already captured", async () => {
     const ac = new AbortController();
+    // Wait for the shell to actually print before aborting: PowerShell cold start can
+    // exceed the old fixed 400ms wait under parallel test load.
+    const ready = join(workspace, "cancel-ready.txt");
     const command =
       process.platform === "win32"
-        ? "Write-Output 'before-cancel'; Start-Sleep -Seconds 30"
-        : "echo before-cancel; sleep 30";
+        ? `Write-Output 'before-cancel'; New-Item -ItemType File -Path '${ready}' -Force | Out-Null; Start-Sleep -Seconds 30`
+        : `echo before-cancel; : > '${ready}'; sleep 30`;
     const pending = host.execute(SHELL_TOOL_NAME, shellPayload(command), {
       ...ctx,
       signal: ac.signal,
-      bashTimeoutMs: 8_000,
+      bashTimeoutMs: 30_000,
     });
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      try {
+        await access(ready);
+        break;
+      } catch {
+        if (Date.now() > deadline) throw new Error("shell never reached the sleep marker");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
     ac.abort();
     const r = await pending;
     expect(r.is_error).toBe(true);
     expect(r.content).toContain("before-cancel");
     expect(r.content).toMatch(/cancel/i);
-  });
+  }, 20_000);
 
   it("grep skips file symlink that escapes workspace", async () => {
     const outsideDir = await mkdtemp(join(tmpdir(), "agent-search-out-"));
@@ -694,7 +863,8 @@ describe("tools", () => {
   });
 
   it("reports a native command failure instead of the pipeline tail", async () => {
-    const command = process.platform === "win32" ? "cmd /c exit 3" : "bash -c 'exit 3'";
+    // Use ComSpec: stripped environments may not have cmd.exe on PATH.
+    const command = process.platform === "win32" ? "& $env:ComSpec /c exit 3" : "bash -c 'exit 3'";
     const r = await host.execute(SHELL_TOOL_NAME, shellPayload(command), ctx);
     expect(r.is_error).toBe(true);
   });

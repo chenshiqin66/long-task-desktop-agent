@@ -32,7 +32,7 @@
 | `write`、`edit`、`delete` | 确认 | 结果文件最长 500,000 字；`write` 缺 `content` 时报错、不写任何文件，传空字符串才是建空文件；`edit` 要求唯一匹配，按字面替换，没有 `replace_all`；`delete` 不删目录 |
 | `run_skill_script` | 确认 | 只跑技能目录里的 `.py`、`.js`、`.mjs`、`.cjs`；参数是数组，最多 32 个、每个最长 2000 字，不经 shell |
 | `subagent` | explore 自动；worker 确认 | 派一个子代理，见 [子代理、任务清单与完成通知](subagents-and-tasks.md) |
-| `shell` | 看命令 | 必须带 `kind`（`powershell` 或 `bash`）和 `command`；命令最长 8000 字；超时 `bashTimeoutMs`；输出超过 `maxToolOutputChars` 时结束进程，返回带截断标记的输出，不算失败。`cwd` 经 PathPolicy 解析，必须落在可写根内。命令字符串不做路径沙箱 |
+| `shell` | 看命令 | 必须带 `kind`（`powershell` 或 `bash`）和 `command`；命令最长 8000 字；超时 `bashTimeoutMs`（默认 60 秒），超时或用户取消会结束进程并标为错误。完整 stdout / stderr 流式写入会话 `tool-results/`，单行超过 2000 字会折行；超过 2000 字时第一次出站是回执、约 2000 字头尾预览（头约 20%、尾约 80%）和路径。不以 `maxToolOutputChars` 结束进程。磁盘上限 50 MB，到点停写并结束进程，回执说明因体积上限结束，预览和路径仍在，不视为采集成功且完整。不超过 2000 字则仍内联，不留回执文件。`cwd` 经 PathPolicy 解析，必须落在可写根内。命令字符串不做路径沙箱 |
 
 未知工具按 `write` 分级；宿主找不到实现，返回错误结果。工具参数解析失败、工具内部抛错，都变成 `is_error` 的工具结果交还模型，不打断循环。子代理的工具表里没有 `subagent` 和 `ask_user`，调用它们也返回错误结果，循环继续。父会话仍由 runtime 接住这两个名字。
 
